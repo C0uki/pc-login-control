@@ -1,12 +1,12 @@
 // =====================================================
 // 共通設定
-//   ・API_URL: オーナーが運用する Vercel API のURL（全導入者で共通・固定）
-//     例: https://pc-login-control.vercel.app/api
+//   ・API_URL: オーナーが運用する API のURL（全導入者で共通・固定）
+//     Cloudflare Workers 版: https://pc-login-control.c0uki.com/api
 //   ・ORG_ID: 導入者が管理コンソールで組織を作成して得た「組織ID」。
 //     このアプリを使う組織ごとに設定します（setOrgId でも上書き可能）。
 // =====================================================
 
-export const API_URL = 'https://your-app.vercel.app/api';
+export const API_URL = 'https://pc-login-control.c0uki.com/api';
 
 /** 導入者の組織ID（管理コンソールの「組織を作成」で取得） */
 export const ORG_ID = '';
