@@ -4,7 +4,8 @@
   "compatibility_date": "2026-12-03",
   "assets": {
     "directory": "../server",
-    "run_worker_first": ["/api"]
+    "binding": "ASSETS",
+    "run_worker_first": true
   },
   "routes": [{ "pattern": "pc-login-control.c0uki.com", "custom_domain": true }],
   "d1_databases": [

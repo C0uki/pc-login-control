@@ -9,6 +9,9 @@ import type { ApiResult, RequestData, ApprovalStatus } from '../../server/lib/ty
 export interface Env {
   DB: D1Database;
   SIGNUP_CODE?: string;
+  ASSETS: Fetcher;
+  BASIC_USER?: string; // 管理画面の Basic 認証（wrangler secret）
+  BASIC_PASS?: string;
 }
 
 type Row = Record<string, any>;
