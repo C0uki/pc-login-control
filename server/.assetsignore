@@ -1,0 +1,14 @@
+.assetsignore
+.env.example
+.gitignore
+.vercel
+.wrangler
+README.md
+api
+lib
+node_modules
+package.json
+package-lock.json
+tsconfig.json
+tsconfig.console.json
+console/*.ts

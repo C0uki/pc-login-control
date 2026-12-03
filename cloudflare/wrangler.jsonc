@@ -1,0 +1,17 @@
+{
+  "name": "pc-login-control",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "assets": {
+    "directory": "../server",
+    "run_worker_first": ["/api"]
+  },
+  "routes": [{ "pattern": "pc-login-control.c0uki.com", "custom_domain": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pc-login-control",
+      "database_id": "bb2e8d50-579f-414a-8536-97cabeb16782"
+    }
+  ]
+}
