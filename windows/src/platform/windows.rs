@@ -22,7 +22,7 @@ use windows_sys::{
         System::{
             LibraryLoader::GetModuleHandleW, Registry::*, SystemInformation::GetTickCount, Threading::*,
         },
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Input::{KeyboardAndMouse::*, RIDEV_REMOVE, RAWINPUTDEVICE, RegisterRawInputDevices}, WindowsAndMessaging::*},
     },
     w,
 };
@@ -31,7 +31,6 @@ use super::{Key, blocks, is_test_exit};
 
 pub const CAN_LOCK: bool = true;
 
-static TRACE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static LOCKED: AtomicBool = AtomicBool::new(false);
 /// 本体の窓
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -123,7 +122,6 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
             up: matches!(wparam as u32, WM_KEYUP | WM_SYSKEYUP),
             ours: foreground_is_ours(),
         };
-        TRACE.lock().unwrap().push(format!("key {:#x} up={} ours={} locked={}", key.vk, key.up, key.ours, LOCKED.load(SeqCst)));
         if is_test_exit(key) {
             // 記録の送信に時間がかかるため、フックの外で行う
             unsafe { PostMessageW(HELPER.load(SeqCst) as HWND, WM_TEST_EXIT, 0, 0) };
@@ -186,6 +184,18 @@ pub fn attach(cc: &eframe::CreationContext<'_>) {
     {
         MAIN.store(h.hwnd.get(), SeqCst);
     }
+    // winit は、起動時にキーボードの生入力を受け取る登録をする。登録があると、
+    // このプロセスが前面のときにキーボードフックが呼ばれないため、取り消す
+    let remove = |usage| RAWINPUTDEVICE {
+        usUsagePage: 1, // 一般的な入力機器
+        usUsage: usage,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: null_mut(),
+    };
+    let devices = [remove(2), remove(6)]; // マウス、キーボード
+    if unsafe { RegisterRawInputDevices(devices.as_ptr(), 2, size_of::<RAWINPUTDEVICE>() as u32) } == 0 {
+        crate::log("生入力の登録を取り消せませんでした。キーの遮断が動かない可能性があります");
+    }
 }
 
 pub fn lock() {
@@ -221,15 +231,8 @@ pub fn front() {
             GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
             SWP_SHOWWINDOW,
         );
-        if SetForegroundWindow(hwnd) == 0 || !foreground_is_ours() {
-            // 他のアプリの操作中は拒否されるため、入力の状態を共有してからやり直す
-            let other = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
-            let me = GetCurrentThreadId();
-            AttachThreadInput(me, other, 1);
-            BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
-            AttachThreadInput(me, other, 0);
-        }
+        // 他のアプリの操作中は拒否されることがある。ロック中は guard() がやり直す
+        SetForegroundWindow(hwnd);
     }
 }
 
@@ -243,9 +246,6 @@ pub fn minimize() {
 
 /// ロック中に定期的に呼ぶ。他のアプリが前に出ていたら、ロック画面に戻す
 pub fn guard() {
-    for line in std::mem::take(&mut *TRACE.lock().unwrap()) {
-        crate::log(&line);
-    }
     if foreground_is_ours() && unsafe { IsIconic(main_window()) } == 0 {
         return;
     }
@@ -256,12 +256,6 @@ pub fn guard() {
         SendInput(1, &nothing, size_of::<INPUT>() as i32);
     }
     front();
-    unsafe {
-        let fg = GetForegroundWindow();
-        let mut name = [0u16; 64];
-        let n = GetClassNameW(fg, name.as_mut_ptr(), 64);
-        crate::log(&format!("guard: ours={} fg={}", foreground_is_ours(), String::from_utf16_lossy(&name[..n as usize])));
-    }
 }
 
 pub fn idle_secs() -> Option<u64> {

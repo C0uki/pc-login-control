@@ -15,11 +15,16 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   public static uint ForegroundPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
+  // 画面の中央に見えている窓の持ち主
+  public static uint VisiblePid() {
+    uint p; GetWindowThreadProcessId(WindowFromPoint(new Point { X = GetSystemMetrics(0) / 2, Y = GetSystemMetrics(1) / 2 }), out p); return p;
+  }
   public static void Press(params byte[] keys) {
     foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
     System.Threading.Thread.Sleep(80);
@@ -57,10 +62,12 @@ function Wait-For([string]$what, [int]$seconds, [scriptblock]$test) {
 $name = [IO.Path]::GetFileName($Exe)
 function Get-Screen { Get-CimInstance Win32_Process -Filter "Name='$name'" | Where-Object CommandLine -like '*--screen*' | Select-Object -First 1 }
 function Test-Front { $p = Get-Screen; $p -and [W]::ForegroundPid() -eq $p.ProcessId }
+# 予告は、入力を奪わずに表示だけ前に出ることがある
+function Test-Visible { $p = Get-Screen; $p -and [W]::VisiblePid() -eq $p.ProcessId }
 function Test-Covers {
   $r = [W+Rect]::new()
   [W]::GetWindowRect([W]::GetForegroundWindow(), [ref]$r) | Out-Null
-  (Test-Front) -and $r.L -le 0 -and $r.T -le 0 -and $r.R -ge [W]::GetSystemMetrics(0) -and $r.B -ge [W]::GetSystemMetrics(1)
+  (Test-Front) -and (Test-Visible) -and $r.L -le 0 -and $r.T -le 0 -and $r.R -ge [W]::GetSystemMetrics(0) -and $r.B -ge [W]::GetSystemMetrics(1)
 }
 function Assert-Corners([string]$when) {
   $w = [W]::GetSystemMetrics(0) - 1; $h = [W]::GetSystemMetrics(1) - 1
@@ -117,18 +124,18 @@ try {
   Shot 'wrong-password'
   Start-Sleep 3
   Send-Text 'taro-pass{ENTER}'
-  Wait-For '正しいパスワードで、作業画面に戻る' 15 { -not (Test-Front) }
+  Wait-For '正しいパスワードで、作業画面に戻る' 15 { -not (Test-Visible) }
   $loggedIn = Get-Date
   Start-Sleep 1
   Assert (-not (Test-Policy)) '利用中は、タスクマネージャーを使える'
   Shot 'in-session'
 
-  Wait-For '無操作が続くと、予告が出る' 80 { Test-Front }
+  Wait-For '無操作が続くと、予告が出る' 80 { Test-Visible }
   Start-Sleep 1; Shot 'warning'
   Assert (((Get-Date) - $loggedIn).TotalSeconds -gt 45) '予告が早すぎない'
   [W]::Press([byte[]](0x10)) # Shift
-  Wait-For '操作すると、予告が消えて作業画面に戻る' 5 { -not (Test-Front) }
-  Wait-For '無操作が続くと、もう一度予告が出る' 80 { Test-Front }
+  Wait-For '操作すると、予告が消えて作業画面に戻る' 5 { -not (Test-Visible) }
+  Wait-For '無操作が続くと、もう一度予告が出る' 80 { Test-Visible }
   Wait-For '予告のあと、自動でロックする' 75 { Test-Policy }
   Start-Sleep 2; Shot 'auto-locked'
   Assert (Test-Covers) '自動ロックのあと、ロック画面が全体に出る'
@@ -137,7 +144,7 @@ try {
   Assert ($actions -eq 'login,logout') "利用ログに開始と終了が残る（$actions）"
 
   Send-Text 'taro{TAB}taro-pass{ENTER}'
-  Wait-For 'もう一度ログインできる' 15 { -not (Test-Front) }
+  Wait-For 'もう一度ログインできる' 15 { -not (Test-Visible) }
   Start-Sleep 1
   [W]::Press([byte[]](0x11, 0x12, 0x10, 0x51))
   Wait-For 'テスト版は Ctrl+Alt+Shift+Q で終了できる' 15 { -not (Get-Process ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue) }
