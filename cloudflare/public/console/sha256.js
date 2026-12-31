@@ -1,6 +1,6 @@
 "use strict";
 /*
- * NOTE: 生成物 server/sha256.js は本ファイルから `npm run build:console` で生成されます。
+ * NOTE: 生成物 public/console/sha256.js は本ファイルから `npm run build:console` で生成されます。
  *       編集はこの .ts 側で行ってください（.js を直接編集しないこと）。
  *
  * SHA-256（純JavaScript・UTF-8対応）

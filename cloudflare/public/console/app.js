@@ -1,487 +1,456 @@
 "use strict";
 /*
- * NOTE: 生成物 server/app.js は本ファイルから `npm run build:console` で生成されます。
- *       編集はこの .ts 側で行ってください（.js を直接編集しないこと）。
- *
- * PC Login Control — 管理コンソール（Web GUI・マルチテナント）
- *   導入者は「組織を作成」→ 組織ID を取得 → 自組織のユーザー/ログ/承認を管理。
- *   Supabase / Vercel の操作は不要（オーナーの初回セットアップのみ）。
+ * PC Login Control — 管理コンソール
+ *   public/console/app.js は本ファイルから `npm run build:console` で生成します（.js は直接編集しない）。
  */
-// supabase/schema.sql と同一（オーナーのDB初期化ガイド表示用）
-const SCHEMA_SQL = [
-    '-- PC Login Control — Supabase スキーマ（マルチテナント）',
-    'create table if not exists public.organizations (',
-    '  org_id            uuid primary key default gen_random_uuid(),',
-    '  name              text not null,',
-    '  master_pass_hash  text not null,',
-    '  registration_code text,',
-    '  created_at        timestamptz not null default now()',
-    ');',
-    'alter table public.organizations add column if not exists registration_code text;',
-    '',
-    'create table if not exists public.users (',
-    '  org_id          uuid not null references public.organizations(org_id) on delete cascade,',
-    '  user_id         text not null,',
-    '  user_name       text not null default \'\',',
-    '  hashed_password text not null,',
-    '  created_at      timestamptz not null default now(),',
-    '  updated_at      timestamptz not null default now(),',
-    '  primary key (org_id, user_id)',
-    ');',
-    '',
-    'create table if not exists public.logs (',
-    '  id         bigint generated always as identity primary key,',
-    '  org_id     uuid not null references public.organizations(org_id) on delete cascade,',
-    '  user_id    text not null,',
-    '  user_name  text not null default \'\',',
-    '  action     text not null,',
-    '  created_at timestamptz not null default now()',
-    ');',
-    'create index if not exists logs_org_created_idx on public.logs (org_id, created_at desc);',
-    '',
-    'create table if not exists public.approval_requests (',
-    '  request_id   uuid primary key default gen_random_uuid(),',
-    '  org_id       uuid not null references public.organizations(org_id) on delete cascade,',
-    '  user_id      text not null,',
-    '  user_name    text not null default \'\',',
-    '  device_name  text not null default \'PC\',',
-    '  status       text not null default \'pending\'',
-    '               check (status in (\'pending\',\'approved\',\'denied\',\'expired\')),',
-    '  created_at   timestamptz not null default now(),',
-    '  responded_at timestamptz',
-    ');',
-    'create index if not exists approval_requests_org_idx on public.approval_requests (org_id, status, created_at desc);',
-    '',
-    'alter table public.organizations     enable row level security;',
-    'alter table public.users             enable row level security;',
-    'alter table public.logs              enable row level security;',
-    'alter table public.approval_requests enable row level security;',
-].join('\n');
-// ---------- 状態 ----------
-let session = null;
-let orgFormCode = ''; // 組織の登録フォームの合言葉（マスターログイン時に取得）
-// ---------- DOM ヘルパー ----------
-function $(id) {
-    return document.getElementById(id);
+const TABS = ['home', 'users', 'logs', 'settings'];
+const TOKEN_KEY = 'pclc.token'; // sessionStorage: タブを閉じるまで有効
+const ORG_KEY = 'pclc.org'; // localStorage: 次回のログインで組織コードを省く
+const POLL_MS = 5000;
+let token = '';
+let currentTab = 'home';
+let approvalsKey = '';
+let editing = null;
+let toastTimer = 0;
+// ---------- DOM ----------
+const $ = (id) => document.getElementById(id);
+const inp = (id) => $(id);
+const show = (id, visible) => { $(id).classList.toggle('hidden', !visible); };
+const on = (id, type, fn) => $(id).addEventListener(type, fn);
+function el(tag, className = '', content = '') {
+    const n = document.createElement(tag);
+    if (className)
+        n.className = className;
+    if (typeof content === 'string')
+        n.textContent = content;
+    else
+        n.append(...content);
+    return n;
 }
-function inp(id) { return $(id); }
-function getApiBase() {
-    const saved = localStorage.getItem('pclc.apiBase');
-    if (saved)
-        return saved;
-    return (location.origin && location.origin !== 'null') ? location.origin + '/api' : '/api';
+function button(label, className, onClick) {
+    const b = el('button', className, label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
 }
-async function api(payload) {
-    const res = await fetch(getApiBase(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-    });
-    const text = await res.text();
-    try {
-        return JSON.parse(text);
-    }
-    catch (e) {
-        throw new Error('レスポンス解析に失敗: ' + text.slice(0, 160));
-    }
+function setError(id, message) {
+    $(id).textContent = message;
+    show(id, Boolean(message));
 }
-// 組織スコープ + マスター資格でのAPI呼び出し
-function authCall(action, extra) {
-    if (!session)
-        return Promise.reject(new Error('未ログインです'));
-    return api(Object.assign({ action, orgId: session.orgId, userId: 'MASTER', passwordHash: session.passwordHash }, extra || {}));
+function toast(message, kind = 'ok') {
+    $('toast').textContent = message;
+    $('toast').className = 'msg ' + kind;
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => show('toast', false), kind === 'ok' ? 4000 : 10000);
 }
-function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
+const emptyRow = (message) => el('li', 'empty', message);
+const errMsg = (e) => (e instanceof Error ? e.message : String(e));
 function fmtTime(iso) {
     const d = new Date(iso);
     if (isNaN(d.getTime()))
-        return esc(iso);
-    return d.toLocaleString('ja-JP', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+        return iso;
+    const time = d.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString())
+        return '今日 ' + time;
+    return d.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short' }) + ' ' + time;
 }
-function showMsg(el, text, kind) {
-    el.textContent = text;
-    el.className = 'msg ' + (kind || '');
-    el.classList.remove('hidden');
-}
-// ---------- 導入状態（オーナー向け） ----------
-function setDot(id, state) { $(id).className = 'dot' + (state ? ' ' + state : ''); }
-async function refreshHealth() {
-    $('healthMsg').textContent = '確認中…';
+// ---------- API ----------
+/** 失敗はすべて例外にする。ログイン切れの場合はログイン画面に戻す */
+async function api(action, body = {}) {
+    let r;
     try {
-        const r = await api({ action: 'health' });
-        setDot('dotApi', 'ok');
-        setDot('dotEnv', r.envConfigured ? 'ok' : 'bad');
-        setDot('dotTables', r.tablesReady ? 'ok' : (r.envConfigured ? 'warn' : 'bad'));
-        if (r.signupCodeRequired)
-            $('signupCodeRow').classList.remove('hidden');
-        const notes = [];
-        if (!r.envConfigured)
-            notes.push('環境変数 SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY を設定してください。');
-        if (r.envConfigured && !r.tablesReady)
-            notes.push('DBテーブルが未作成です（スキーマSQLを実行）。');
-        if (r.dbError)
-            notes.push('DB: ' + r.dbError);
-        $('healthMsg').textContent = notes.length ? notes.join(' ') : 'すべて正常です。';
+        const res = await fetch('/api', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, ...body }),
+        });
+        r = await res.json();
+    }
+    catch {
+        throw new Error('サーバーに接続できません。ネットワークを確認してください。');
+    }
+    if (!r.success) {
+        if (r.code === 'unauthorized' && token) {
+            showAuth();
+            setError('loginError', r.message);
+        }
+        throw new Error(r.message);
+    }
+    return r;
+}
+const authed = (action, body = {}) => api(action, { token, ...body });
+/** 送信中はボタンを押せなくする */
+async function busy(id, fn, onError) {
+    const b = typeof id === 'string' ? $(id) : id;
+    if (b.disabled)
+        return;
+    b.disabled = true;
+    try {
+        await fn();
     }
     catch (e) {
-        setDot('dotApi', 'bad');
-        setDot('dotEnv', '');
-        setDot('dotTables', '');
-        $('healthMsg').textContent = 'API に接続できません（' + errMsg(e) + '）。⚙️ で URL を確認してください。';
+        onError(errMsg(e));
+    }
+    finally {
+        b.disabled = false;
     }
 }
-// ---------- 組織を作成 ----------
-async function createOrg() {
-    const name = inp('orgName').value.trim();
-    const pw = inp('signupMasterPw').value;
-    const code = inp('signupCode').value.trim();
-    const err = $('signupError');
-    err.classList.add('hidden');
-    if (!name) {
-        showMsg(err, '組織名を入力してください。', 'error');
+// ---------- ログイン前 ----------
+function savedOrg() {
+    try {
+        return JSON.parse(localStorage.getItem(ORG_KEY) || 'null');
+    }
+    catch {
+        return null;
+    }
+}
+function showAuth() {
+    token = '';
+    sessionStorage.removeItem(TOKEN_KEY);
+    if ($('userDialog').open)
+        $('userDialog').close();
+    document.title = 'PC Login Control 管理コンソール';
+    $('brandSub').textContent = '管理コンソール';
+    show('adminArea', false);
+    show('logoutBtn', false);
+    show('authArea', true);
+    showLoginView();
+}
+function showLoginView() {
+    const org = savedOrg();
+    show('createView', false);
+    show('loginView', true);
+    show('savedOrg', Boolean(org));
+    show('orgCodeField', !org);
+    $('savedOrgName').textContent = org ? org.name : '';
+    inp('loginPw').value = '';
+    setError('loginError', '');
+    inp(org ? 'loginPw' : 'loginOrgCode').focus();
+}
+async function doLogin(orgCode, pw) {
+    const r = await api('login', { orgId: orgCode, userId: 'MASTER', passwordHash: sha256(pw), client: 'web' });
+    if (!r.token || !r.isMaster)
+        throw new Error('管理者パスワードが正しくありません。');
+    token = r.token;
+    sessionStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(ORG_KEY, JSON.stringify({ code: r.orgCode, name: r.orgName }));
+    await enterAdmin();
+}
+function submitLogin() {
+    const org = savedOrg();
+    const code = org ? org.code : inp('loginOrgCode').value.trim();
+    const pw = inp('loginPw').value;
+    const fail = (m) => setError('loginError', m);
+    if (!code) {
+        fail('組織コードを入力してください。');
         return;
     }
     if (!pw) {
-        showMsg(err, '管理者パスワードを入力してください。', 'error');
+        fail('管理者パスワードを入力してください。');
         return;
     }
-    inp('createOrgBtn').disabled = true;
+    fail('');
+    void busy('loginBtn', () => doLogin(code, pw), fail);
+}
+function submitCreate() {
+    const pw = inp('createPw').value;
+    const fail = (m) => setError('createError', m);
+    if (!inp('orgName').value.trim()) {
+        fail('組織名を入力してください。');
+        return;
+    }
+    if (pw.length < 8) {
+        fail('管理者パスワードは8文字以上にしてください。');
+        return;
+    }
+    if (pw !== inp('createPw2').value) {
+        fail('確認用のパスワードが一致しません。');
+        return;
+    }
+    fail('');
+    void busy('createBtn', async () => {
+        const r = await api('createOrg', {
+            orgName: inp('orgName').value, masterPasswordHash: sha256(pw), signupCode: inp('signupCode').value,
+        });
+        $('createView').reset();
+        try {
+            await doLogin(r.orgCode || '', pw);
+        }
+        catch (e) { // 作成は済んでいるので、作り直しではなくログインへ案内する
+            showAuth();
+            inp('loginOrgCode').value = r.orgCode || '';
+            setError('loginError', '組織は作成できました（組織コード: ' + r.orgCode + '）。ログインしてください。' + errMsg(e));
+        }
+    }, fail);
+}
+// ---------- ログイン後 ----------
+async function enterAdmin() {
+    const org = await authed('getOrg');
+    $('brandSub').textContent = org.orgName;
+    document.querySelectorAll('.org-code').forEach((n) => { n.textContent = org.orgCode; });
+    $('formUrl').textContent = location.origin + '/register?org=' + org.orgCode;
+    setAutoLockValue(org.autoLockMinutes);
+    inp('regCode').value = org.registrationCode;
+    showRegState(org.registrationCode);
+    approvalsKey = '';
+    show('authArea', false);
+    show('adminArea', true);
+    show('logoutBtn', true);
+    show('guide', false);
+    switchTab('home');
+}
+function switchTab(name) {
+    currentTab = name;
+    TABS.forEach((t) => show('tab-' + t, t === name));
+    document.querySelectorAll('.tab').forEach((b) => {
+        if (b.dataset.tab === name)
+            b.setAttribute('aria-current', 'page');
+        else
+            b.removeAttribute('aria-current');
+    });
+    show('toast', false);
+    if (name === 'home') {
+        void loadApprovals();
+        void loadLogs('recentLogs', 5);
+        void loadGuide();
+    }
+    if (name === 'users')
+        void loadUsers();
+    if (name === 'logs')
+        void loadLogs('logList', 200);
+}
+async function loadGuide() {
     try {
-        const payload = { action: 'createOrg', orgName: name, masterPasswordHash: sha256(pw) };
-        if (code)
-            payload.signupCode = code;
-        const r = await api(payload);
-        if (r.success && r.orgId) {
-            $('orgIdValue').textContent = r.orgId;
-            $('orgResult').classList.remove('hidden');
-            inp('orgIdInput').value = r.orgId;
-            inp('loginMasterPw').value = pw;
-            inp('signupMasterPw').value = '';
-            inp('loginMasterPw').focus();
-        }
-        else {
-            showMsg(err, r.message || '組織の作成に失敗しました。', 'error');
-        }
+        show('guide', (await authed('listUsers')).users.length === 0);
+    }
+    catch { /* 案内なので出さないだけ */ }
+}
+// ---------- 承認 ----------
+async function loadApprovals() {
+    if (!token)
+        return;
+    let requests;
+    try {
+        requests = (await authed('listRequests')).requests;
     }
     catch (e) {
-        showMsg(err, '通信エラー: ' + errMsg(e), 'error');
+        $('liveState').textContent = '更新できません: ' + errMsg(e);
+        return;
     }
-    finally {
-        inp('createOrgBtn').disabled = false;
-    }
+    $('liveState').textContent = '自動で更新中';
+    const n = requests.length;
+    $('pendingBadge').textContent = String(n);
+    $('pendingBadge').setAttribute('aria-label', '承認待ち ' + n + '件');
+    show('pendingBadge', n > 0);
+    document.title = (n ? '(' + n + ') ' : '') + 'PC Login Control 管理コンソール';
+    // 変化がないときは描き直さない（押そうとしたボタンが入れ替わるのを防ぐ）
+    const key = requests.map((r) => r.requestId).join();
+    const ul = $('approvalList');
+    if (key === approvalsKey && ul.childElementCount)
+        return;
+    approvalsKey = key;
+    ul.replaceChildren(...(n ? requests.map(approvalRow) : [emptyRow('承認待ちはありません。依頼が届くと、ここに表示されます。')]));
 }
-// ---------- 組織にログイン ----------
-async function doLogin() {
-    const orgId = inp('orgIdInput').value.trim();
-    const pw = inp('loginMasterPw').value;
-    const err = $('loginError');
-    err.classList.add('hidden');
-    if (!orgId) {
-        showMsg(err, '組織IDを入力してください。', 'error');
-        return;
-    }
-    if (!pw) {
-        showMsg(err, '管理者パスワードを入力してください。', 'error');
-        return;
-    }
-    const hash = sha256(pw);
-    inp('loginBtn').disabled = true;
+function approvalRow(req) {
+    const name = req.userName || req.userId;
+    const decide = (decision) => () => {
+        if (ok.disabled)
+            return;
+        ok.disabled = no.disabled = true;
+        authed('respondRequest', { requestId: req.requestId, decision })
+            .then((r) => toast(name + ' さんの依頼を' + r.message), (e) => toast(errMsg(e), 'error'))
+            .then(() => { approvalsKey = '-'; return loadApprovals(); })
+            .finally(() => { ok.disabled = no.disabled = false; });
+    };
+    const ok = button('承認', 'primary-btn', decide('approve'));
+    const no = button('拒否', 'danger-btn', decide('deny'));
+    return el('li', 'approval', [
+        el('div', 'match', [el('span', 'sub', '確認番号'), el('strong', '', req.matchCode || '--')]),
+        el('div', 'meta', [
+            el('div', 'title', name + ' さん'),
+            el('div', 'sub', 'PC: ' + req.deviceName + ' ／ ' + fmtTime(req.createdAt)),
+            el('div', 'sub', 'PCの画面と同じ番号なら承認してください'),
+        ]),
+        el('div', 'actions', [no, ok]),
+    ]);
+}
+// ---------- ログ ----------
+const LOG_LABELS = {
+    login: '利用開始', 'login(mobile)': '利用開始（スマホ承認）', logout: '利用終了',
+};
+async function loadLogs(listId, limit) {
+    const ul = $(listId);
+    if (!ul.childElementCount)
+        ul.replaceChildren(emptyRow('読み込み中…'));
     try {
-        const r = await api({ action: 'login', orgId, userId: 'MASTER', passwordHash: hash });
-        if (r.success && r.userId === 'MASTER') {
-            session = { orgId: r.orgId || orgId, orgName: r.orgName || '', passwordHash: hash };
-            orgFormCode = r.registrationCode || '';
-            inp('loginMasterPw').value = '';
-            applyLoggedIn();
-        }
-        else if (r.success) {
-            showMsg(err, '管理者パスワードが一致しません。', 'error');
-        }
-        else {
-            showMsg(err, r.message || 'ログインに失敗しました。', 'error');
-        }
+        const { logs } = await authed('getLogs', { limit });
+        ul.replaceChildren(...(logs.length ? logs.map((log) => el('li', '', [
+            el('div', 'meta', [
+                el('div', 'title', log.userName || log.userId),
+                el('div', 'sub', 'ID: ' + log.userId),
+            ]),
+            el('span', 'pill' + (log.action === 'logout' ? '' : ' ok'), LOG_LABELS[log.action] || log.action),
+            el('time', 'sub', fmtTime(log.timestamp)),
+        ])) : [emptyRow('まだ利用の記録はありません。')]));
     }
     catch (e) {
-        showMsg(err, '通信エラー: ' + errMsg(e), 'error');
-    }
-    finally {
-        inp('loginBtn').disabled = false;
-    }
-}
-function doLogout() {
-    session = null;
-    $('adminArea').classList.add('hidden');
-    $('authArea').classList.remove('hidden');
-    $('logoutBtn').classList.add('hidden');
-    $('sessionBadge').classList.add('hidden');
-}
-function applyLoggedIn() {
-    if (!session)
-        return;
-    $('authArea').classList.add('hidden');
-    $('adminArea').classList.remove('hidden');
-    $('logoutBtn').classList.remove('hidden');
-    $('orgBarName').textContent = session.orgName || '(組織)';
-    $('orgBarId').textContent = session.orgId;
-    const badge = $('sessionBadge');
-    badge.textContent = (session.orgName || '組織') + ' · マスター';
-    badge.classList.remove('hidden');
-    // 登録フォーム
-    const origin = location.origin && location.origin !== 'null' ? location.origin : '';
-    $('formUrl').textContent = origin + '/register.html?org=' + session.orgId;
-    inp('regCode').value = orgFormCode;
-    updateRegStatus();
-    switchTab('users');
-}
-function updateRegStatus() {
-    $('regStatus').textContent = orgFormCode
-        ? '✅ 登録フォームは有効です。上のURLと登録コードを利用者に共有してください。'
-        : '⚠️ 登録コードが未設定のため、フォームは無効です（利用者は登録できません）。';
-}
-async function saveRegCode() {
-    const code = inp('regCode').value.trim();
-    const msg = $('regMsg');
-    try {
-        const r = await authCall('setRegistrationCode', { registrationCode: code });
-        if (r.success) {
-            orgFormCode = code;
-            updateRegStatus();
-            showMsg(msg, code ? '登録コードを設定しました。' : 'フォームを無効にしました。', 'ok');
-        }
-        else {
-            showMsg(msg, r.message || '保存に失敗しました。', 'error');
-        }
-    }
-    catch (e) {
-        showMsg(msg, '通信エラー: ' + errMsg(e), 'error');
+        ul.replaceChildren(emptyRow(errMsg(e)));
     }
 }
 // ---------- ユーザー ----------
 async function loadUsers() {
     const ul = $('userList');
-    ul.innerHTML = '<li class="empty">読み込み中…</li>';
+    if (!ul.childElementCount)
+        ul.replaceChildren(emptyRow('読み込み中…'));
     try {
-        const r = await authCall('listUsers');
-        if (!r.success) {
-            ul.innerHTML = '<li class="empty">' + esc(r.message) + '</li>';
-            return;
-        }
-        const users = r.users || [];
-        if (!users.length) {
-            ul.innerHTML = '<li class="empty">ユーザーがいません</li>';
-            return;
-        }
-        ul.innerHTML = '';
-        users.forEach((u) => {
-            const li = document.createElement('li');
-            li.innerHTML =
-                '<div class="meta"><div class="title">' + esc(u.userName || u.userId) + '</div>' +
-                    '<div class="sub">ID: ' + esc(u.userId) + '</div></div>' +
-                    '<div class="actions"><button class="danger-btn">削除</button></div>';
-            const btn = li.querySelector('.danger-btn');
-            if (btn)
-                btn.addEventListener('click', () => deleteUser(u.userId));
-            ul.appendChild(li);
-        });
+        const { users } = await authed('listUsers');
+        ul.replaceChildren(...(users.length ? users.map((u) => el('li', '', [
+            el('div', 'meta', [el('div', 'title', u.userName || u.userId), el('div', 'sub', 'ID: ' + u.userId)]),
+            el('div', 'actions', [
+                button('編集', 'ghost-btn', () => openUserDialog(u)),
+                button('削除', 'danger-btn', () => void deleteUser(u)),
+            ]),
+        ])) : [emptyRow('まだユーザーがいません。「ユーザーを登録」から追加してください。')]));
     }
     catch (e) {
-        ul.innerHTML = '<li class="empty">' + esc(errMsg(e)) + '</li>';
+        ul.replaceChildren(emptyRow(errMsg(e)));
     }
 }
-async function addUser() {
-    const id = inp('newUserId').value.trim();
-    const name = inp('newUserName').value.trim();
-    const pw = inp('newUserPw').value;
-    const msg = $('userMsg');
-    if (!id || !pw) {
-        showMsg(msg, 'ユーザーIDと初期パスワードは必須です。', 'error');
+function openUserDialog(user) {
+    editing = user;
+    $('userDialogTitle').textContent = user ? 'ユーザーを編集' : 'ユーザーを登録';
+    $('userSave').textContent = user ? '保存' : '登録';
+    $('uPwLabel').textContent = user ? '新しいパスワード（変更する場合だけ）' : '初期パスワード';
+    $('uPwHint').textContent = user
+        ? '入力すると今のパスワードは使えなくなり、スマホは再ログインが必要になります。'
+        : '本人に伝えるため、入力した文字が表示されます。';
+    inp('uId').value = user ? user.userId : '';
+    inp('uId').disabled = Boolean(user);
+    inp('uName').value = user ? user.userName : '';
+    inp('uPw').value = '';
+    setError('userError', '');
+    $('userDialog').showModal();
+    inp(user ? 'uName' : 'uId').focus();
+}
+function saveUser() {
+    const user = editing;
+    const id = inp('uId').value.trim();
+    const pw = inp('uPw').value;
+    const fail = (m) => setError('userError', m);
+    if (!id) {
+        fail('ユーザーIDを入力してください。');
         return;
     }
-    try {
-        const r = await authCall('register', { newUserId: id, newUserName: name, newPasswordHash: sha256(pw) });
-        if (r.success) {
-            showMsg(msg, 'ユーザー「' + id + '」を登録しました。', 'ok');
-            inp('newUserId').value = '';
-            inp('newUserName').value = '';
-            inp('newUserPw').value = '';
-            loadUsers();
-        }
-        else {
-            showMsg(msg, r.message || '登録に失敗しました。', 'error');
-        }
-    }
-    catch (e) {
-        showMsg(msg, '通信エラー: ' + errMsg(e), 'error');
-    }
-}
-async function deleteUser(userId) {
-    if (!confirm('ユーザー「' + userId + '」を削除しますか？'))
+    if (!user && !pw) {
+        fail('初期パスワードを入力してください。');
         return;
-    const msg = $('userMsg');
+    }
+    fail('');
+    void busy('userSave', async () => {
+        const body = { newUserName: inp('uName').value, ...(pw ? { newPasswordHash: sha256(pw) } : {}) };
+        await (user
+            ? authed('updateUser', { targetUserId: user.userId, ...body })
+            : authed('register', { newUserId: id, ...body }));
+        $('userDialog').close();
+        switchTab('users');
+        toast('「' + id + '」を' + (user ? '更新' : '登録') + 'しました。');
+    }, fail);
+}
+async function deleteUser(u) {
+    if (!confirm((u.userName || u.userId) + ' さん（ID: ' + u.userId + '）を削除しますか？\nPCにもスマホにもログインできなくなります。利用ログは残ります。'))
+        return;
     try {
-        const r = await authCall('deleteUser', { targetUserId: userId });
-        showMsg(msg, r.success ? 'ユーザー「' + userId + '」を削除しました。' : (r.message || '削除に失敗しました。'), r.success ? 'ok' : 'error');
-        loadUsers();
+        await authed('deleteUser', { targetUserId: u.userId });
+        toast('「' + u.userId + '」を削除しました。');
     }
     catch (e) {
-        showMsg(msg, '通信エラー: ' + errMsg(e), 'error');
+        toast(errMsg(e), 'error');
     }
+    void loadUsers();
 }
-// ---------- ログ ----------
-async function loadLogs() {
-    const ul = $('logList');
-    ul.innerHTML = '<li class="empty">読み込み中…</li>';
-    try {
-        const r = await authCall('getLogs', { limit: 100 });
-        const logs = (r.success && r.logs) ? r.logs : [];
-        if (!logs.length) {
-            ul.innerHTML = '<li class="empty">ログはありません</li>';
-            return;
-        }
-        ul.innerHTML = '';
-        logs.forEach((log) => {
-            const color = log.action.indexOf('login') === 0 ? 'var(--ok)' : (log.action === 'logout' ? 'var(--sub)' : 'var(--warn)');
-            const li = document.createElement('li');
-            li.innerHTML =
-                '<div class="meta"><div class="title"><span class="log-dot" style="background:' + color + '"></span>' +
-                    esc(log.userName || log.userId) + ' <span class="sub">・' + esc(actionLabel(log.action)) + '</span></div></div>' +
-                    '<div class="sub">' + fmtTime(log.timestamp) + '</div>';
-            ul.appendChild(li);
-        });
-    }
-    catch (e) {
-        ul.innerHTML = '<li class="empty">' + esc(errMsg(e)) + '</li>';
-    }
+// ---------- 設定 ----------
+function setAutoLockValue(minutes) {
+    const sel = $('autoLock');
+    if (![...sel.options].some((o) => o.value === String(minutes)))
+        sel.add(new Option(minutes + '分', String(minutes)));
+    sel.value = String(minutes);
 }
-function actionLabel(a) {
-    if (a.indexOf('login') === 0)
-        return a.indexOf('mobile') >= 0 ? 'ログイン(スマホ承認)' : 'ログイン';
-    if (a === 'logout')
-        return 'ログアウト';
-    return a;
+function showRegState(code) {
+    $('regState').textContent = code ? '受付中' : '停止中';
+    $('regState').className = 'pill' + (code ? ' ok' : '');
+    show('regShare', Boolean(code));
 }
-// ---------- 承認 ----------
-async function loadApprovals() {
-    const ul = $('approvalList');
-    ul.innerHTML = '<li class="empty">読み込み中…</li>';
-    try {
-        const r = await authCall('listRequests');
-        const reqs = (r.success && r.requests) ? r.requests : [];
-        if (!reqs.length) {
-            ul.innerHTML = '<li class="empty">保留中の承認はありません</li>';
-            return;
-        }
-        ul.innerHTML = '';
-        reqs.forEach((req) => {
-            const li = document.createElement('li');
-            li.innerHTML =
-                '<div class="meta"><div class="title">💻 ' + esc(req.deviceName) + '</div>' +
-                    '<div class="sub">' + esc(req.userName || req.userId) + '（' + esc(req.userId) + '）· ' + fmtTime(req.createdAt) + '</div></div>' +
-                    '<div class="actions"><button class="danger-btn deny">拒否</button><button class="primary-btn approve">承認</button></div>';
-            const ap = li.querySelector('.approve');
-            const dn = li.querySelector('.deny');
-            if (ap)
-                ap.addEventListener('click', () => respond(req.requestId, 'approve'));
-            if (dn)
-                dn.addEventListener('click', () => respond(req.requestId, 'deny'));
-            ul.appendChild(li);
-        });
-    }
-    catch (e) {
-        ul.innerHTML = '<li class="empty">' + esc(errMsg(e)) + '</li>';
-    }
-}
-async function respond(requestId, decision) {
-    try {
-        await authCall('respondRequest', { requestId, decision });
-    }
-    catch (e) { /* 再読込に任せる */ }
-    loadApprovals();
-}
-// ---------- タブ ----------
-function switchTab(name) {
-    ['users', 'logs', 'approvals'].forEach((t) => {
-        $('tab-' + t).classList.toggle('hidden', t !== name);
+function onSubmit(id, fn) {
+    on(id, 'submit', (e) => {
+        e.preventDefault();
+        fn($(id).querySelector('button:not([type=button])'));
     });
-    document.querySelectorAll('.tab').forEach((b) => {
-        b.classList.toggle('active', b.getAttribute('data-tab') === name);
-    });
-    if (name === 'users')
-        loadUsers();
-    if (name === 'logs')
-        loadLogs();
-    if (name === 'approvals')
-        loadApprovals();
 }
-// ---------- コピー ----------
 function copyText(text, btn) {
-    const done = () => {
-        if (!btn)
-            return;
-        const orig = btn.textContent;
-        btn.textContent = 'コピーしました';
-        setTimeout(() => { btn.textContent = orig; }, 1200);
+    const label = btn.dataset.label || (btn.dataset.label = btn.textContent || '');
+    const done = (m) => {
+        btn.textContent = m;
+        setTimeout(() => { btn.textContent = label; }, 1500);
     };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
-    }
-    else {
-        fallbackCopy(text, done);
-    }
+    navigator.clipboard.writeText(text).then(() => done('コピーしました'), () => done('コピーできません'));
 }
-function fallbackCopy(text, done) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try {
-        document.execCommand('copy');
-    }
-    catch (e) { /* ignore */ }
-    document.body.removeChild(ta);
-    done();
-}
-function errMsg(e) { return e instanceof Error ? e.message : String(e); }
 // ---------- 初期化 ----------
-function init() {
-    $('schemaSql').textContent = SCHEMA_SQL;
-    inp('apiUrl').value = localStorage.getItem('pclc.apiBase') || '';
-    $('settingsBtn').addEventListener('click', () => $('settingsPanel').classList.toggle('hidden'));
-    $('saveApiUrl').addEventListener('click', () => {
-        const v = inp('apiUrl').value.trim();
-        if (v)
-            localStorage.setItem('pclc.apiBase', v);
-        else
-            localStorage.removeItem('pclc.apiBase');
-        $('settingsPanel').classList.add('hidden');
-        refreshHealth();
+async function init() {
+    localStorage.removeItem('pclc.apiBase'); // 旧版の接続先設定は廃止
+    onSubmit('loginView', submitLogin);
+    onSubmit('createView', submitCreate);
+    onSubmit('userForm', saveUser);
+    onSubmit('autoLockForm', (b) => void busy(b, async () => {
+        toast((await authed('setAutoLock', { autoLockMinutes: Number($('autoLock').value) })).message + '。');
+    }, (m) => toast(m, 'error')));
+    onSubmit('regForm', (b) => void busy(b, async () => {
+        const code = inp('regCode').value.trim();
+        const r = await authed('setRegistrationCode', { registrationCode: code });
+        showRegState(code);
+        toast(r.message + '。');
+    }, (m) => toast(m, 'error')));
+    on('showCreate', 'click', () => { show('loginView', false); show('createView', true); inp('orgName').focus(); });
+    on('showLogin', 'click', showLoginView);
+    on('changeOrg', 'click', () => { localStorage.removeItem(ORG_KEY); showLoginView(); });
+    on('logoutBtn', 'click', () => { authed('logout').catch(() => { }); showAuth(); });
+    on('guideAdd', 'click', () => openUserDialog(null));
+    on('openAdd', 'click', () => openUserDialog(null));
+    on('userCancel', 'click', () => $('userDialog').close());
+    on('moreLogs', 'click', () => switchTab('logs'));
+    on('refreshLogs', 'click', () => void loadLogs('logList', 200));
+    on('gotoForm', 'click', () => { switchTab('settings'); $('regForm').scrollIntoView(); });
+    on('copyFormUrl', 'click', () => copyText($('formUrl').textContent || '', $('copyFormUrl')));
+    document.querySelectorAll('.copy-code').forEach((b) => {
+        b.addEventListener('click', () => { var _a; return copyText(((_a = document.querySelector('.org-code')) === null || _a === void 0 ? void 0 : _a.textContent) || '', b); });
     });
-    $('createOrgBtn').addEventListener('click', createOrg);
-    const copyOrgIdBtn = $('copyOrgId');
-    copyOrgIdBtn.addEventListener('click', () => copyText($('orgIdValue').textContent || '', copyOrgIdBtn));
-    $('loginBtn').addEventListener('click', doLogin);
-    inp('loginMasterPw').addEventListener('keydown', (e) => { if (e.key === 'Enter')
-        doLogin(); });
-    $('logoutBtn').addEventListener('click', doLogout);
-    const copyBarBtn = $('copyOrgBarId');
-    copyBarBtn.addEventListener('click', () => copyText($('orgBarId').textContent || '', copyBarBtn));
-    $('refreshHealth').addEventListener('click', refreshHealth);
-    const copySqlBtn = $('copySql');
-    copySqlBtn.addEventListener('click', () => copyText(SCHEMA_SQL, copySqlBtn));
-    $('addUser').addEventListener('click', addUser);
-    $('refreshUsers').addEventListener('click', loadUsers);
-    $('refreshLogs').addEventListener('click', loadLogs);
-    $('refreshApprovals').addEventListener('click', loadApprovals);
-    $('saveRegCode').addEventListener('click', saveRegCode);
-    const copyFormBtn = $('copyFormUrl');
-    copyFormBtn.addEventListener('click', () => copyText($('formUrl').textContent || '', copyFormBtn));
     document.querySelectorAll('.tab').forEach((b) => {
-        b.addEventListener('click', () => switchTab(b.getAttribute('data-tab')));
+        b.addEventListener('click', () => switchTab(b.dataset.tab));
     });
-    refreshHealth();
+    const poll = () => {
+        if (!token || document.hidden)
+            return;
+        void loadApprovals();
+        if (currentTab === 'home')
+            void loadLogs('recentLogs', 5);
+    };
+    setInterval(poll, POLL_MS);
+    document.addEventListener('visibilitychange', poll);
+    api('health').then((h) => {
+        show('signupCodeRow', Boolean(h.signupCodeRequired));
+        if (!h.tablesReady)
+            setError('setupWarning', 'データベースの準備ができていません。システム提供者は「npm run migrate」を実行してください。');
+    }, (e) => setError('setupWarning', errMsg(e)));
+    token = sessionStorage.getItem(TOKEN_KEY) || '';
+    if (!token) {
+        showAuth();
+        return;
+    }
+    try {
+        await enterAdmin();
+    }
+    catch (e) {
+        showAuth();
+        setError('loginError', errMsg(e));
+    }
 }
-document.addEventListener('DOMContentLoaded', init);
+document.addEventListener('DOMContentLoaded', () => void init());
