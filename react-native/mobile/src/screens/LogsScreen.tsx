@@ -17,7 +17,7 @@ import { useAuth } from '../context/AuthContext';
 import { colors } from '../theme';
 
 export default function LogsScreen() {
-  const { session } = useAuth();
+  const { session, expire } = useAuth();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -28,10 +28,12 @@ export default function LogsScreen() {
       if (!session) return;
       if (isRefresh) setRefreshing(true);
       try {
-        const res = await getLogs(session.userId, session.passwordHash, 100);
+        const res = await getLogs(session.token, 100);
         if (res.success) {
           setLogs(res.logs ?? []);
           setError(null);
+        } else if (res.code === 'unauthorized') {
+          expire();
         } else {
           setError(res.message);
         }
@@ -42,7 +44,7 @@ export default function LogsScreen() {
         setRefreshing(false);
       }
     },
-    [session],
+    [session, expire],
   );
 
   useEffect(() => {
@@ -77,7 +79,7 @@ export default function LogsScreen() {
         }
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyText}>ログはまだありません</Text>
+            <Text style={styles.emptyText}>まだ利用の記録はありません</Text>
           </View>
         }
         renderItem={({ item }) => (
@@ -98,8 +100,8 @@ export default function LogsScreen() {
 }
 
 function actionLabel(action: string): string {
-  if (action.startsWith('login')) return action.includes('mobile') ? 'ログイン(スマホ承認)' : 'ログイン';
-  if (action === 'logout') return 'ログアウト';
+  if (action.startsWith('login')) return action.includes('mobile') ? '利用開始（スマホ承認）' : '利用開始';
+  if (action === 'logout') return '利用終了';
   return action;
 }
 function actionColor(action: string) {

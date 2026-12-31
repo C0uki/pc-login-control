@@ -1,35 +1,19 @@
 // =====================================================
-// API クライアント（Vercel + Supabase バックエンド）
-//   fetch ベース。GAS と同じアクションベースの契約なので、
-//   バックエンド移行後も API_URL を差し替えるだけで動作する。
+// API クライアント
+//   組織は組織コード（XXXX-XXXX）、ログイン後はトークンで指定する。
 // =====================================================
 
-import { API_URL, ORG_ID, REQUEST_TIMEOUT_MS, ONLINE_CHECK_URL } from './config';
+import { API_URL, REQUEST_TIMEOUT_MS, ONLINE_CHECK_URL } from './config';
 import { hashPassword } from './crypto';
 import type {
-  LoginResult,
   BaseResult,
-  RequestApprovalResult,
   CheckApprovalResult,
-  ListRequestsResult,
-  RespondRequestResult,
   GetLogsResult,
-  RegisterResult,
-  CreateOrgResult,
+  ListRequestsResult,
+  LoginResult,
+  OrgInfoResult,
+  RequestApprovalResult,
 } from './types';
-
-// 現在の組織ID（config の ORG_ID を既定値とし、実行時に上書き可能）
-let currentOrgId = ORG_ID;
-
-/** 組織IDを設定（初回起動時に組織コードを入力させる等） */
-export function setOrgId(orgId: string): void {
-  currentOrgId = orgId;
-}
-
-/** 現在の組織IDを取得 */
-export function getOrgId(): string {
-  return currentOrgId;
-}
 
 async function postToApi<T extends BaseResult>(
   payload: Record<string, unknown>,
@@ -37,19 +21,17 @@ async function postToApi<T extends BaseResult>(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    // すべてのリクエストに組織IDを付与（payload 側で明示された場合はそちらを優先）
-    const body = { orgId: currentOrgId, ...payload };
     const res = await fetch(API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
     const text = await res.text();
     try {
       return JSON.parse(text) as T;
     } catch {
-      throw new Error('レスポンスのパースに失敗しました: ' + text.slice(0, 200));
+      throw new Error('サーバーの応答を読み取れませんでした。時間をおいてお試しください。');
     }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
@@ -61,122 +43,84 @@ async function postToApi<T extends BaseResult>(
   }
 }
 
-// ------- 組織（セルフサービス登録） -------
+// ------- 組織 -------
 
-/** 組織を作成して組織IDを取得（導入者/管理者向け） */
-export function createOrg(
-  orgName: string,
-  masterPassword: string,
-  signupCode?: string,
-): Promise<CreateOrgResult> {
-  return postToApi<CreateOrgResult>({
-    action: 'createOrg',
-    orgName,
-    masterPasswordHash: hashPassword(masterPassword),
-    signupCode,
-  });
+/** 組織コードを確認し、組織名を取得する（初回設定用） */
+export function getOrgInfo(orgCode: string): Promise<OrgInfoResult> {
+  return postToApi<OrgInfoResult>({ action: 'orgInfo', orgId: orgCode });
 }
 
 // ------- 認証 -------
 
-/** ID + 平文パスワードでログイン（ハッシュ化はこの中で実施） */
-export function login(userId: string, password: string): Promise<LoginResult> {
+/** ID + 平文パスワードでログイン。利用ログに残るのは client が 'pc' のときだけ */
+export function login(
+  client: 'pc' | 'mobile',
+  orgCode: string,
+  userId: string,
+  password: string,
+): Promise<LoginResult> {
   return postToApi<LoginResult>({
     action: 'login',
+    client,
+    orgId: orgCode,
     userId,
     passwordHash: hashPassword(password),
   });
 }
 
-/** 事前にハッシュ化済みの資格情報でログイン（保存済み資格情報の再利用など） */
-export function loginWithHash(userId: string, passwordHash: string): Promise<LoginResult> {
-  return postToApi<LoginResult>({ action: 'login', userId, passwordHash });
+/** ログアウト（PC の場合は利用終了として記録される） */
+export function logout(token: string): Promise<BaseResult> {
+  return postToApi<BaseResult>({ action: 'logout', token });
 }
 
-/** ログアウト記録 */
-export function logout(userId: string, userName: string): Promise<BaseResult> {
-  return postToApi<BaseResult>({ action: 'logout', userId, userName });
+/** 管理者パスワードの確認。端末の設定変更を許可するときに使う（利用ログには残らない） */
+export async function verifyAdmin(orgCode: string, password: string): Promise<BaseResult> {
+  const r = await login('mobile', orgCode, 'MASTER', password);
+  if (r.token) logout(r.token).catch(() => {});
+  return r;
 }
 
-// ------- モバイル承認フロー（PC 側） -------
+// ------- スマホ承認（PC 側） -------
 
-/** PC: 承認リクエストを作成 */
 export function requestApproval(
+  orgCode: string,
   userId: string,
   deviceName: string,
 ): Promise<RequestApprovalResult> {
   return postToApi<RequestApprovalResult>({
     action: 'requestApproval',
+    orgId: orgCode,
     userId,
     deviceName,
   });
 }
 
-/** PC: 承認状態を確認 */
-export function checkApproval(requestId: string): Promise<CheckApprovalResult> {
-  return postToApi<CheckApprovalResult>({ action: 'checkApproval', requestId });
+export function checkApproval(orgCode: string, requestId: string): Promise<CheckApprovalResult> {
+  return postToApi<CheckApprovalResult>({ action: 'checkApproval', orgId: orgCode, requestId });
 }
 
-// ------- モバイル承認フロー（モバイル側） -------
-
-/** モバイル: 保留中の承認リクエスト一覧 */
-export function listRequests(
-  userId: string,
-  passwordHash: string,
-): Promise<ListRequestsResult> {
-  return postToApi<ListRequestsResult>({
-    action: 'listRequests',
-    userId,
-    passwordHash,
-  });
+export function cancelApproval(orgCode: string, requestId: string): Promise<BaseResult> {
+  return postToApi<BaseResult>({ action: 'cancelApproval', orgId: orgCode, requestId });
 }
 
-/** モバイル: 承認 / 拒否 */
+// ------- スマホ承認（スマホ側） -------
+
+export function listRequests(token: string): Promise<ListRequestsResult> {
+  return postToApi<ListRequestsResult>({ action: 'listRequests', token });
+}
+
 export function respondRequest(
-  userId: string,
-  passwordHash: string,
+  token: string,
   requestId: string,
   decision: 'approve' | 'deny',
-): Promise<RespondRequestResult> {
-  return postToApi<RespondRequestResult>({
-    action: 'respondRequest',
-    userId,
-    passwordHash,
-    requestId,
-    decision,
-  });
+): Promise<BaseResult> {
+  return postToApi<BaseResult>({ action: 'respondRequest', token, requestId, decision });
 }
 
 // ------- ログ -------
 
-/** モバイル: 利用ログを取得 */
-export function getLogs(
-  userId: string,
-  passwordHash: string,
-  limit = 50,
-): Promise<GetLogsResult> {
-  return postToApi<GetLogsResult>({ action: 'getLogs', userId, passwordHash, limit });
-}
-
-// ------- ユーザー登録（マスター権限） -------
-
-/**
- * マスター権限で新規ユーザーを登録 / 更新（Google フォームの置き換え）。
- * @param admin   マスターの資格情報（userId は 'MASTER'、passwordHash はマスターPWのハッシュ）
- * @param newUser 登録するユーザー（password は平文。ここでハッシュ化して送信）
- */
-export function register(
-  admin: { userId: string; passwordHash: string },
-  newUser: { userId: string; userName: string; password: string },
-): Promise<RegisterResult> {
-  return postToApi<RegisterResult>({
-    action: 'register',
-    userId: admin.userId,
-    passwordHash: admin.passwordHash,
-    newUserId: newUser.userId,
-    newUserName: newUser.userName,
-    newPasswordHash: hashPassword(newUser.password),
-  });
+export function getLogs(token: string, limit = 50): Promise<GetLogsResult> {
+  return postToApi<GetLogsResult>({ action: 'getLogs', token, limit });
 }
 
 // ------- オンライン判定 -------

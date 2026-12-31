@@ -1,8 +1,7 @@
 // =====================================================
-// 認証状態の管理
-//   ・ログイン成功時にユーザー情報＋パスワードハッシュを保持
-//     （以降の listRequests / respondRequest / getLogs で使用）
-//   ・AsyncStorage に永続化して次回起動時に自動ログイン
+// 端末の状態（AsyncStorage に保存）
+//   ・org:     組織コードと組織名。初回だけ入力する
+//   ・session: ログイン中のユーザーとトークン（パスワードは保存しない）
 // =====================================================
 
 import React, {
@@ -10,70 +9,118 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { login as apiLogin, hashPassword } from '@pclc/core';
+import { getOrgInfo, login, logout, type Org } from '@pclc/core';
 
 export interface Session {
   userId: string;
   userName: string;
-  passwordHash: string;
+  isMaster: boolean;
+  token: string;
 }
 
 interface AuthContextValue {
+  org: Org | null;
   session: Session | null;
   loading: boolean;
+  /** ログイン画面に出すお知らせ（有効期限切れなど） */
+  notice: string | null;
+  setOrgCode: (code: string) => Promise<void>;
+  clearOrg: () => void;
   signIn: (userId: string, password: string) => Promise<void>;
-  signOut: () => Promise<void>;
+  signOut: () => void;
+  /** サーバー側でログインが無効になったとき */
+  expire: () => void;
 }
 
-const STORAGE_KEY = 'pclc.session.v1';
+const ORG_KEY = 'pclc.org';
+const SESSION_KEY = 'pclc.session.v2';
+const OLD_SESSION_KEY = 'pclc.session.v1'; // 旧版。パスワードのハッシュが入っているので消す
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const [org, setOrg] = useState<Org | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
       try {
-        const raw = await AsyncStorage.getItem(STORAGE_KEY);
-        if (raw) setSession(JSON.parse(raw) as Session);
+        AsyncStorage.removeItem(OLD_SESSION_KEY).catch(() => {});
+        const [o, s] = await Promise.all([
+          AsyncStorage.getItem(ORG_KEY),
+          AsyncStorage.getItem(SESSION_KEY),
+        ]);
+        if (o) {
+          setOrg(JSON.parse(o) as Org);
+          if (s) setSession(JSON.parse(s) as Session);
+        }
       } catch {
-        // 破損データは無視
+        // 破損データは無視（入力し直してもらう）
       } finally {
         setLoading(false);
       }
     })();
   }, []);
 
-  const signIn = useCallback(async (userId: string, password: string) => {
-    const res = await apiLogin(userId, password);
-    if (!res.success) {
-      throw new Error(res.message || 'ログインに失敗しました');
-    }
-    const s: Session = {
-      userId: res.userId ?? userId,
-      userName: res.userName ?? '',
-      passwordHash: hashPassword(password),
-    };
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(s));
-    setSession(s);
+  const setOrgCode = useCallback(async (code: string) => {
+    const r = await getOrgInfo(code);
+    if (!r.success || !r.orgCode) throw new Error(r.message);
+    const next: Org = { code: r.orgCode, name: r.orgName ?? '' };
+    await AsyncStorage.setItem(ORG_KEY, JSON.stringify(next));
+    setOrg(next);
   }, []);
 
-  const signOut = useCallback(async () => {
-    await AsyncStorage.removeItem(STORAGE_KEY);
+  const clearOrg = useCallback(() => {
+    AsyncStorage.removeItem(ORG_KEY).catch(() => {});
+    setNotice(null);
+    setOrg(null);
+  }, []);
+
+  const clearSession = useCallback(() => {
+    AsyncStorage.removeItem(SESSION_KEY).catch(() => {});
     setSession(null);
   }, []);
 
-  return (
-    <AuthContext.Provider value={{ session, loading, signIn, signOut }}>
-      {children}
-    </AuthContext.Provider>
+  const signIn = useCallback(
+    async (userId: string, password: string) => {
+      if (!org) throw new Error('組織コードを入力してください。');
+      const r = await login('mobile', org.code, userId, password);
+      if (!r.success || !r.token) throw new Error(r.message);
+      const s: Session = {
+        userId: r.userId ?? userId,
+        userName: r.userName ?? '',
+        isMaster: r.isMaster ?? false,
+        token: r.token,
+      };
+      await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(s));
+      setNotice(null);
+      setSession(s);
+    },
+    [org],
   );
+
+  const signOut = useCallback(() => {
+    if (session) logout(session.token).catch(() => {});
+    clearSession();
+  }, [session, clearSession]);
+
+  const expire = useCallback(() => {
+    setNotice('ログインの有効期限が切れました。もう一度ログインしてください。');
+    clearSession();
+  }, [clearSession]);
+
+  const value = useMemo(
+    () => ({ org, session, loading, notice, setOrgCode, clearOrg, signIn, signOut, expire }),
+    [org, session, loading, notice, setOrgCode, clearOrg, signIn, signOut, expire],
+  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth(): AuthContextValue {

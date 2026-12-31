@@ -15,6 +15,10 @@ export interface KioskNative {
   disableKioskMode(): Promise<boolean>;
   /** ウィンドウを最小化してバックグラウンドへ */
   minimizeToBackground(): Promise<boolean>;
+  /** 最小化を解除して最前面に表示 */
+  bringToFront(): Promise<boolean>;
+  /** Windows 全体で最後に操作されてからの秒数。取得できない場合は -1 */
+  getIdleSeconds(): Promise<number>;
   /** Windows スタートアップへ登録 */
   registerStartup(): Promise<boolean>;
   /** 端末名（コンピューター名）を取得 */
@@ -25,6 +29,8 @@ const noop: KioskNative = {
   enableKioskMode: async () => false,
   disableKioskMode: async () => false,
   minimizeToBackground: async () => false,
+  bringToFront: async () => false,
+  getIdleSeconds: async () => -1,
   registerStartup: async () => false,
   getDeviceName: async () => 'PC',
 };

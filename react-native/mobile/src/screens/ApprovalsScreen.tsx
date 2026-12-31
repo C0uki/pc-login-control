@@ -1,6 +1,6 @@
 // =====================================================
 // モバイル: PC ログイン承認一覧
-//   ・保留中リクエストをポーリング表示
+//   ・承認待ちの依頼と確認番号をポーリング表示
 //   ・承認 / 拒否
 // =====================================================
 
@@ -24,12 +24,13 @@ import { useAuth } from '../context/AuthContext';
 import { colors } from '../theme';
 
 export default function ApprovalsScreen() {
-  const { session } = useAuth();
+  const { session, expire } = useAuth();
   const [requests, setRequests] = useState<ApprovalRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actingId, setActingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
 
   const load = useCallback(
@@ -37,11 +38,13 @@ export default function ApprovalsScreen() {
       if (!session) return;
       if (isRefresh) setRefreshing(true);
       try {
-        const res = await listRequests(session.userId, session.passwordHash);
+        const res = await listRequests(session.token);
         if (!mounted.current) return;
         if (res.success) {
           setRequests(res.requests ?? []);
           setError(null);
+        } else if (res.code === 'unauthorized') {
+          expire();
         } else {
           setError(res.message);
         }
@@ -54,7 +57,7 @@ export default function ApprovalsScreen() {
         }
       }
     },
-    [session],
+    [session, expire],
   );
 
   // 初回 + ポーリング
@@ -73,13 +76,9 @@ export default function ApprovalsScreen() {
       if (!session || actingId) return;
       setActingId(req.requestId);
       try {
-        const res = await respondRequest(
-          session.userId,
-          session.passwordHash,
-          req.requestId,
-          decision,
-        );
-        if (!res.success) setError(res.message);
+        const res = await respondRequest(session.token, req.requestId, decision);
+        setNotice(res.success ? `${req.userName || req.userId} さんのログインを${res.message}` : null);
+        setError(res.success ? null : res.message);
         // 応答後は一覧から除去
         setRequests((prev) => prev.filter((r) => r.requestId !== req.requestId));
       } catch (e) {
@@ -106,6 +105,11 @@ export default function ApprovalsScreen() {
           <Text style={styles.errorText}>{error}</Text>
         </View>
       )}
+      {notice && requests.length === 0 && (
+        <View style={styles.noticeBox} accessibilityLiveRegion="polite">
+          <Text style={styles.noticeText}>{notice}</Text>
+        </View>
+      )}
       <FlatList
         data={requests}
         keyExtractor={(item) => item.requestId}
@@ -119,10 +123,9 @@ export default function ApprovalsScreen() {
         }
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyIcon}>✓</Text>
-            <Text style={styles.emptyText}>保留中の承認リクエストはありません</Text>
+            <Text style={styles.emptyText}>承認待ちはありません</Text>
             <Text style={styles.emptySub}>
-              PC でログインを開始すると、ここに表示されます
+              PCで「スマホで承認する」を押すと、ここに自動で表示されます。
             </Text>
           </View>
         }
@@ -130,13 +133,17 @@ export default function ApprovalsScreen() {
           const acting = actingId === item.requestId;
           return (
             <View style={styles.item}>
-              <View style={styles.itemHead}>
-                <Text style={styles.itemDevice}>💻 {item.deviceName}</Text>
-                <Text style={styles.itemTime}>{formatTime(item.createdAt)}</Text>
-              </View>
-              <Text style={styles.itemUser}>
-                {item.userName}（{item.userId}）としてログイン
+              <Text style={styles.itemUser}>{item.userName || item.userId} さんのログイン</Text>
+              <Text style={styles.itemMeta}>
+                PC: {item.deviceName} ／ {formatTime(item.createdAt)}
               </Text>
+              <View style={styles.match}>
+                <Text style={styles.matchLabel}>確認番号</Text>
+                <Text style={styles.matchCode}>{item.matchCode ?? '--'}</Text>
+                <Text style={styles.matchHelp}>
+                  PCの画面と同じ番号なら承認してください。{'\n'}違う番号や、心当たりがない場合は拒否してください。
+                </Text>
+              </View>
               <View style={styles.actions}>
                 <Pressable
                   style={({ pressed }) => [
@@ -184,7 +191,6 @@ const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg },
   emptyContainer: { flexGrow: 1, justifyContent: 'center' },
   empty: { alignItems: 'center', padding: 40 },
-  emptyIcon: { fontSize: 40, color: colors.success, marginBottom: 12 },
   emptyText: { color: colors.text, fontSize: 15, fontWeight: '600' },
   emptySub: { color: colors.subtext, fontSize: 13, marginTop: 6, textAlign: 'center' },
   item: {
@@ -201,13 +207,21 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     elevation: 2,
   },
-  itemHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  itemDevice: { color: colors.text, fontSize: 15, fontWeight: '600' },
-  itemTime: { color: colors.subtext, fontSize: 12 },
-  itemUser: { color: colors.subtext, fontSize: 13, marginTop: 6 },
+  itemUser: { color: colors.text, fontSize: 17, fontWeight: '600' },
+  itemMeta: { color: colors.subtext, fontSize: 13, marginTop: 4 },
+  match: {
+    backgroundColor: colors.bg,
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 14,
+    alignItems: 'center',
+  },
+  matchLabel: { color: colors.subtext, fontSize: 13 },
+  matchCode: { color: colors.text, fontSize: 48, fontWeight: '700', letterSpacing: 4 },
+  matchHelp: { color: colors.subtext, fontSize: 13, lineHeight: 19, textAlign: 'center' },
   actions: { flexDirection: 'row', marginTop: 16, gap: 10 },
   btn: { flex: 1, borderRadius: 100, paddingVertical: 13, alignItems: 'center' },
-  approve: { backgroundColor: colors.success },
+  approve: { backgroundColor: colors.primary },
   approveText: { color: '#fff', fontSize: 15, fontWeight: '600' },
   deny: { backgroundColor: colors.dangerBg },
   denyText: { color: colors.danger, fontSize: 15, fontWeight: '600' },
@@ -219,5 +233,7 @@ const styles = StyleSheet.create({
     padding: 12,
     margin: 16,
   },
+  noticeBox: { backgroundColor: colors.successBg, borderRadius: 12, padding: 12, margin: 16 },
+  noticeText: { color: colors.success, fontSize: 14 },
   errorText: { color: colors.danger, fontSize: 13 },
 });

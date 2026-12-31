@@ -8,6 +8,8 @@
 //     ・低レベルキーボードフックによるショートカット遮断
 //       (Win / Alt+Tab / Alt+F4 / Ctrl+Esc / Ctrl+Shift+Esc)
 //     ・ウィンドウの最小化（ログイン後のバックグラウンド移行）
+//     ・最前面への表示（自動ロックの予告・再ロック）
+//     ・無操作時間の取得
 //     ・端末名の取得
 //
 //   ※ Ctrl+Alt+Del（Secure Attention Sequence）は OS 仕様上
@@ -29,6 +31,16 @@ namespace PCLoginControl
     [ReactModule("KioskModule")]
     public sealed class KioskModule
     {
+        // 未処理の例外などで終了しても、タスクマネージャーを無効のまま残さない
+        // （強制終了では呼ばれないため、次回起動時にも App.tsx が元に戻す）
+        static KioskModule()
+        {
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                try { SetTaskManagerDisabled(false); } catch { /* 終了処理なので無視 */ }
+            };
+        }
+
         // ---------- 公開メソッド ----------
 
         [ReactMethod("enableKioskMode")]
@@ -78,6 +90,39 @@ namespace PCLoginControl
             {
                 promise.Reject(new ReactError { Message = "minimizeToBackground 失敗: " + ex.Message });
             }
+        }
+
+        [ReactMethod("bringToFront")]
+        public void BringToFront(IReactPromise<bool> promise)
+        {
+            try
+            {
+                var hwnd = Process.GetCurrentProcess().MainWindowHandle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    ShowWindow(hwnd, SW_MAXIMIZE);
+                    SetForegroundWindow(hwnd);
+                }
+                promise.Resolve(hwnd != IntPtr.Zero);
+            }
+            catch (Exception ex)
+            {
+                promise.Reject(new ReactError { Message = "bringToFront 失敗: " + ex.Message });
+            }
+        }
+
+        [ReactMethod("getIdleSeconds")]
+        public void GetIdleSeconds(IReactPromise<double> promise)
+        {
+            var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+            if (!GetLastInputInfo(ref info))
+            {
+                promise.Resolve(-1);
+                return;
+            }
+            // どちらも約49.7日で一周する32ビット値なので、符号なしのまま差を取る
+            uint idleMs = unchecked((uint)Environment.TickCount - info.dwTime);
+            promise.Resolve(idleMs / 1000.0);
         }
 
         [ReactMethod("registerStartup")]
@@ -191,7 +236,23 @@ namespace PCLoginControl
 
         // ---------- P/Invoke ----------
 
+        private const int SW_MAXIMIZE = 3;
         private const int SW_MINIMIZE = 6;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LASTINPUTINFO
+        {
+            public uint cbSize;
+            public uint dwTime;
+        }
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);

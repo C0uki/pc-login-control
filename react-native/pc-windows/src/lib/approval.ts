@@ -1,54 +1,57 @@
 // =====================================================
-// モバイル承認フロー（PC 側）
-//   1. requestApproval で承認リクエストを作成
-//   2. checkApproval を一定間隔でポーリング
-//   3. approved になったらユーザー情報を返す
+// スマホ承認（PC 側）
+//   依頼を作成 → 確認番号を表示 → 結果が出るまでポーリング
 // =====================================================
 
 import {
   requestApproval,
   checkApproval,
+  cancelApproval,
   APPROVAL_POLL_INTERVAL_MS,
   APPROVAL_TIMEOUT_MS,
-  type AuthUser,
+  type PcUser,
 } from '@pclc/core';
 
-export type ProgressFn = (message: string) => void;
+export interface Waiting {
+  userName: string;
+  matchCode: string;
+}
 
-/** 承認完了までポーリングする。承認されれば AuthUser を返し、それ以外は例外を投げる。 */
+/** 承認されたらユーザーを返す。isCanceled が true になったら依頼を取り消して null を返す */
 export async function requestMobileApproval(
+  orgCode: string,
   userId: string,
   deviceName: string,
-  onProgress?: ProgressFn,
-  isCanceled?: () => boolean,
-): Promise<AuthUser> {
-  const req = await requestApproval(userId, deviceName);
-  if (!req.success || !req.requestId) {
-    throw new Error(req.message || '承認リクエストの作成に失敗しました');
-  }
-  onProgress?.(`${req.userName ?? userId} さんのスマホに承認リクエストを送信しました。承認をお待ちしています…`);
+  onWaiting: (w: Waiting) => void,
+  isCanceled: () => boolean,
+): Promise<PcUser | null> {
+  const req = await requestApproval(orgCode, userId, deviceName);
+  if (!req.success || !req.requestId) throw new Error(req.message);
+  const { requestId } = req;
+  onWaiting({ userName: req.userName || userId, matchCode: req.matchCode ?? '--' });
 
   const deadline = Date.now() + APPROVAL_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if (isCanceled?.()) throw new Error('キャンセルされました');
-    await sleep(APPROVAL_POLL_INTERVAL_MS);
-    if (isCanceled?.()) throw new Error('キャンセルされました');
-
-    const res = await checkApproval(req.requestId);
-    switch (res.status) {
-      case 'approved':
-        return { userId: res.userId ?? userId, userName: res.userName ?? '' };
-      case 'denied':
-        throw new Error('スマホ側で拒否されました。');
-      case 'expired':
-        throw new Error('承認リクエストの有効期限が切れました。');
-      default:
-        break; // pending: 継続
+    for (let t = 0; t < APPROVAL_POLL_INTERVAL_MS && !isCanceled(); t += 250) await sleep(250);
+    if (isCanceled()) {
+      cancelApproval(orgCode, requestId).catch(() => {});
+      return null;
     }
+
+    // 一時的な通信エラーでは待機をやめない
+    const res = await checkApproval(orgCode, requestId).catch(() => null);
+    if (res?.status === 'approved' && res.token) {
+      return {
+        userId: res.userId ?? userId,
+        userName: res.userName ?? '',
+        token: res.token,
+        autoLockMinutes: res.autoLockMinutes ?? 0,
+      };
+    }
+    if (res?.status === 'denied') throw new Error('スマホで拒否されました。');
+    if (res?.status === 'expired') break;
   }
-  throw new Error('承認がタイムアウトしました。もう一度お試しください。');
+  throw new Error('時間内に承認されませんでした。もう一度お試しください。');
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

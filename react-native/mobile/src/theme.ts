@@ -9,7 +9,7 @@ export const colors = {
   inputBorder: '#d2d2d7',
   text: '#1d1d1f',
   subtext: '#6e6e73',
-  placeholder: '#a1a1a6',
+  placeholder: '#86868b',
   primary: '#0071e3',
   primaryHover: '#0077ed',
   tint: 'rgba(0,113,227,0.12)',
