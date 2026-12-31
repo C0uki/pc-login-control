@@ -16,6 +16,9 @@ import React, {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getOrgInfo, login, logout, type Org } from '@pclc/core';
 
+/** 2段階認証のコードが必要、または間違っている */
+export class TotpRequired extends Error {}
+
 export interface Session {
   userId: string;
   userName: string;
@@ -31,7 +34,7 @@ interface AuthContextValue {
   notice: string | null;
   setOrgCode: (code: string) => Promise<void>;
   clearOrg: () => void;
-  signIn: (userId: string, password: string) => Promise<void>;
+  signIn: (userId: string, password: string, totp: string) => Promise<void>;
   signOut: () => void;
   /** サーバー側でログインが無効になったとき */
   expire: () => void;
@@ -89,9 +92,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signIn = useCallback(
-    async (userId: string, password: string) => {
+    async (userId: string, password: string, totp: string) => {
       if (!org) throw new Error('組織コードを入力してください。');
-      const r = await login('mobile', org.code, userId, password);
+      const r = await login('mobile', org.code, userId, password, totp);
+      if (r.code === 'totp_required') throw new TotpRequired(r.message);
       if (!r.success || !r.token) throw new Error(r.message);
       const s: Session = {
         userId: r.userId ?? userId,

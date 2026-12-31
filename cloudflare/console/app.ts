@@ -8,8 +8,9 @@ interface HealthResult extends BaseResult { tablesReady?: boolean; }
 interface CreateOrgResult extends BaseResult { orgCode?: string; recoveryCode?: string; }
 interface LoginResult extends BaseResult { token?: string; isAdmin?: boolean; orgCode?: string; orgName?: string; }
 interface OrgResult extends BaseResult { orgCode: string; orgName: string; registrationCode: string; autoLockMinutes: number;
-  logRetentionDays: number; hasRecoveryCode: boolean; isMaster: boolean; userId: string; userName: string; }
-interface UserRow { userId: string; userName: string; isAdmin: boolean; createdAt: string; }
+  logRetentionDays: number; hasRecoveryCode: boolean; isMaster: boolean; hasTotp: boolean; userLimit: number | null; userId: string; userName: string; }
+interface TotpResult extends BaseResult { secret: string; uri: string; }
+interface UserRow { userId: string; userName: string; isAdmin: boolean; hasTotp: boolean; createdAt: string; }
 interface UsersResult extends BaseResult { users: UserRow[]; }
 interface LogRow { id: number; timestamp: string; userId: string; userName: string; action: string; target?: string; }
 interface LogsResult extends BaseResult { logs: LogRow[]; }
@@ -30,6 +31,7 @@ let approvalsKey = '';
 let editing: UserRow | null = null;
 let toastTimer = 0;
 let isMaster = false;
+let userLimit: number | null = null;
 let users: UserRow[] = [];
 let logQuery: Record<string, unknown> = {};
 let logAction = 'getLogs';
@@ -141,12 +143,14 @@ function showLoginView(): void {
   $('savedOrgName').textContent = org ? org.name : '';
   inp('loginPw').value = '';
   inp('loginUser').value = '';
+  inp('loginTotp').value = '';
+  show('totpField', false);
   setError('loginError', '');
   inp(org ? 'loginPw' : 'loginOrgCode').focus();
 }
 
-async function doLogin(orgCode: string, pw: string, userId = 'MASTER'): Promise<void> {
-  const r = await api<LoginResult>('login', { orgId: orgCode, userId, passwordHash: sha256(pw), client: 'web' });
+async function doLogin(orgCode: string, pw: string, userId = 'MASTER', totp = ''): Promise<void> {
+  const r = await api<LoginResult>('login', { orgId: orgCode, userId, passwordHash: sha256(pw), totp, client: 'web' });
   if (!r.token || !r.isAdmin) throw new Error('管理者としてログインできませんでした。');
   token = r.token;
   sessionStorage.setItem(TOKEN_KEY, token);
@@ -162,7 +166,18 @@ function submitLogin(): void {
   if (!code) { fail('組織コードを入力してください。'); return; }
   if (!pw) { fail('パスワードを入力してください。'); return; }
   fail('');
-  void busy('loginBtn', () => doLogin(code, pw, inp('loginUser').value.trim() || 'MASTER'), fail);
+  void busy('loginBtn', async () => {
+    try {
+      await doLogin(code, pw, inp('loginUser').value.trim() || 'MASTER', inp('loginTotp').value);
+    } catch (e) {
+      if (!(e instanceof ApiFailure) || e.code !== 'totp_required') throw e;
+      const asked = !$('totpField').classList.contains('hidden');
+      show('totpField', true);
+      inp('loginTotp').value = '';
+      inp('loginTotp').focus();
+      if (asked) throw e;
+    }
+  }, fail);
 }
 
 function submitCreate(): void {
@@ -217,6 +232,8 @@ function showRecoveryCode(code: string): void {
 async function enterAdmin(): Promise<void> {
   const org = await authed<OrgResult>('getOrg');
   isMaster = org.isMaster;
+  userLimit = org.userLimit;
+  showTotpState(org.hasTotp);
   $('brandSub').textContent = org.orgName + (isMaster ? '' : '（' + (org.userName || org.userId) + '）');
   document.querySelectorAll('.org-code').forEach((n) => { n.textContent = org.orgCode; });
   $('formUrl').textContent = location.origin + '/register?org=' + org.orgCode;
@@ -304,7 +321,8 @@ const LOG_LABELS: Record<string, string> = {
   user_password_reset: 'パスワードを再設定', admin_grant: '管理者に指定', admin_revoke: '管理者から解除',
   self_register: 'フォームから登録', password_change: 'パスワードを変更', master_recover: '復旧コードで再設定',
   recovery_issue: '復旧コードを発行', approve: '承認', deny: '拒否', form_open: '登録コードを設定', form_close: '登録フォームを停止',
-  auto_lock: '自動ロックを変更', log_retention: 'ログの保存期間を変更',
+  auto_lock: '自動ロックを変更', log_retention: 'ログの保存期間を変更', user_limit: '契約人数を変更',
+  totp_on: '2段階認証を設定', totp_off: '2段階認証を解除', totp_reset: 'ほかの管理者の2段階認証を解除',
 };
 const PAGE = 100;
 const MAX_EXPORT = 50000;
@@ -400,7 +418,7 @@ async function loadUsers(): Promise<void> {
 function renderUsers(): void {
   const key = inp('userSearch').value.trim().toLowerCase();
   const hits = users.filter((u) => (u.userId + '\n' + u.userName).toLowerCase().includes(key));
-  $('userCount').textContent = users.length ? (key ? hits.length + ' / ' : '') + users.length + '人' : '';
+  $('userCount').textContent = users.length ? (key ? hits.length + ' / ' : '') + users.length + '人' + (userLimit === null ? '' : '（上限 ' + userLimit + '人）') : '';
   $('userList').replaceChildren(...(hits.length ? hits.map(userRow)
     : [emptyRow(users.length ? '見つかりません。' : 'まだユーザーがいません。「ユーザーを登録」か「CSVで取り込む」から追加してください。')]));
 }
@@ -409,7 +427,7 @@ function userRow(u: UserRow): HTMLElement {
   const editable = isMaster || !u.isAdmin; // 管理者を変更できるのは、組織の管理者パスワードでログインした人だけ
   return el('li', '', [
     el('div', 'meta', [el('div', 'title', u.userName || u.userId), el('div', 'sub', 'ID: ' + u.userId)]),
-    ...(u.isAdmin ? [el('span', 'pill ok', '管理者')] : []),
+    ...(u.isAdmin ? [el('span', 'pill ok', u.hasTotp ? '管理者・2段階認証' : '管理者')] : []),
     ...(editable ? [el('div', 'actions', [
       button('編集', 'ghost-btn', () => openUserDialog(u)),
       button('削除', 'danger-btn', () => void deleteUser(u)),
@@ -476,7 +494,8 @@ async function runImport(): Promise<void> {
       if (retried && e instanceof ApiFailure && e.code === 'duplicate') importResult.push([userId, userName, password]);
       else {
         failed.push(line + '行目（' + userId + '）: ' + errMsg(e));
-        if (e instanceof NetworkError || !token) stopped = '途中で止まりました。同じファイルを取り込み直すと、続きから登録できます。';
+        if (e instanceof ApiFailure && e.code === 'user_limit') stopped = '契約人数の上限に達したため、途中で止めました。';
+        else if (e instanceof NetworkError || !token) stopped = '途中で止まりました。同じファイルを取り込み直すと、続きから登録できます。';
       }
     }
   }
@@ -518,6 +537,7 @@ function openUserDialog(user: UserRow | null): void {
   inp('uPw').value = '';
   inp('uAdmin').checked = Boolean(user && user.isAdmin);
   show('uAdminRow', isMaster);
+  show('uTotpReset', Boolean(isMaster && user && user.hasTotp));
   setError('userError', '');
   $<HTMLDialogElement>('userDialog').showModal();
   inp(user ? 'uName' : 'uId').focus();
@@ -565,19 +585,61 @@ function showRecoveryState(issued: boolean): void {
   $('recoveryState').textContent = issued ? '発行済み' : '未発行';
   $('recoveryState').className = 'pill' + (issued ? ' ok' : '');
 }
+function showTotpState(enabled: boolean): void {
+  $('totpState').textContent = enabled ? '設定済み' : '未設定';
+  $('totpState').className = 'pill' + (enabled ? ' ok' : '');
+  $('totpSubmit').textContent = enabled ? '解除' : '設定を始める';
+  $('totpForm').dataset.enabled = enabled ? '1' : '';
+  show('totpSetup', false);
+}
+function submitTotp(b: HTMLButtonElement): void {
+  const enabled = Boolean($('totpForm').dataset.enabled);
+  if (enabled && !confirm('2段階認証を解除しますか？ パスワードだけでログインできるようになります。')) return;
+  void busy(b, async () => {
+    const proof = { passwordHash: sha256(inp('totpPw').value) };
+    if (enabled) {
+      toast((await authed('disableTotp', proof)).message + '。');
+      showTotpState(false);
+    } else {
+      const r = await authed<TotpResult>('startTotp', proof);
+      $('totpSecret').textContent = r.secret;
+      $<HTMLAnchorElement>('totpLink').href = r.uri;
+      show('totpQr', drawQr($<HTMLCanvasElement>('totpQr'), r.uri));
+      inp('totpCode').value = '';
+      show('totpSetup', true);
+      inp('totpCode').focus();
+    }
+    inp('totpPw').value = '';
+  }, (m) => toast(m, 'error'));
+}
+async function resetUserTotp(): Promise<void> {
+  const u = editing;
+  if (!u || !confirm((u.userName || u.userId) + ' さんの2段階認証を解除しますか？ 本人からの依頼か、必ず確かめてください。')) return;
+  await authed('resetUserTotp', { targetUserId: u.userId });
+  dialog('userDialog').close();
+  toast('2段階認証を解除しました。');
+  void loadUsers();
+}
+
 /** 重要な操作で送る、管理者パスワードの再確認 */
 const masterProof = (id: string): Record<string, string> =>
-  ({ orgId: $('adminArea').querySelector('.org-code')?.textContent || '', userId: 'MASTER', passwordHash: sha256(inp(id).value) });
+  ({ token, orgId: $('adminArea').querySelector('.org-code')?.textContent || '', userId: 'MASTER', passwordHash: sha256(inp(id).value) });
 
 function changeMasterPassword(b: HTMLButtonElement): void {
   const pw = inp('mNew').value, fail = (m: string): void => toast(m, 'error');
   if (pw.length < 8) { fail('新しい管理者パスワードは8文字以上にしてください。'); return; }
   if (pw !== inp('mNew2').value) { fail('確認用のパスワードが一致しません。'); return; }
   void busy(b, async () => {
-    const proof = masterProof('mOld');
+    const proof = masterProof('mOld'), hadTotp = Boolean($('totpForm').dataset.enabled);
     await api('changePassword', { ...proof, newPasswordHash: sha256(pw) });
     $<HTMLFormElement>('masterPwForm').reset();
-    await doLogin(proof.orgId, pw); // 変更するとログイン中のトークンも無効になるため
+    // 変更するとログイン中のトークンも無効になるため、入り直す
+    if (hadTotp) {
+      showAuth();
+      setError('loginError', '管理者パスワードを変更しました。新しいパスワードでログインしてください。');
+      return;
+    }
+    await doLogin(proof.orgId, pw);
     toast('管理者パスワードを変更しました。');
   }, fail);
 }
@@ -655,6 +717,13 @@ async function init(): Promise<void> {
     showRecoveryCode(r.recoveryCode || '');
   }, (m) => toast(m, 'error')));
   onSubmit('deleteOrgForm', deleteOrg);
+  onSubmit('totpForm', submitTotp);
+  onSubmit('totpSetup', (b) => void busy(b, async () => {
+    toast((await authed('enableTotp', { totp: inp('totpCode').value })).message + '。');
+    showTotpState(true);
+  }, (m) => toast(m, 'error')));
+  on('copyTotp', 'click', () => copyText($('totpSecret').textContent || '', $('copyTotp')));
+  on('uTotpReset', 'click', () => void busy('uTotpReset', resetUserTotp, (m) => setError('userError', m)));
   on('showRecover', 'click', () => {
     inp('recOrg').value = savedOrg()?.code || inp('loginOrgCode').value;
     setError('recoverError', '');

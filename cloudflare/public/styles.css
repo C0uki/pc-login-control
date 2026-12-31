@@ -208,6 +208,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .check input { width: auto; }
 .issues { list-style: none; max-height: 180px; overflow-y: auto; margin-top: 8px; font-size: 0.88rem; color: var(--sub); }
 progress { width: 100%; margin-top: 18px; accent-color: var(--primary); }
+#totpQr { display: block; width: 220px; margin: 14px auto 0; border-radius: 12px; }
+a { color: var(--primary); }
 #importPreview { margin-top: 18px; }
 #recoveryCode { font-size: 1.05rem; font-weight: 600; }
 

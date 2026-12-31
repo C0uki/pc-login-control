@@ -1,7 +1,7 @@
 // ローカルの Worker + D1 を一時フォルダーで起動して API を通しで確認する（本番には接続しません）
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -53,7 +53,7 @@ after(() => {
 const logs = async () => (await api('getLogs', { token: admin })).logs;
 
 test('Basic 認証は管理画面だけにかかり、登録フォームは開ける', async () => {
-  for (const p of ['/', '/index.html', '/console/app.js', '/register/', '/REGISTER', '//register', '/operator', '/operator.html', '/console/operator.js', '/console/csv.js']) {
+  for (const p of ['/', '/index.html', '/console/app.js', '/register/', '/REGISTER', '//register', '/operator', '/operator.html', '/console/operator.js', '/console/csv.js', '/console/qr.js']) {
     assert.equal((await fetch(BASE + p, { redirect: 'manual' })).status, 401, p);
   }
   for (const p of ['/register?org=X', '/register.html?org=X', '/styles.css', '/console/register.js', '/console/sha256.js', '/password', '/console/password.js']) {
@@ -305,7 +305,7 @@ test('組織の削除は、その組織のデータだけをすべて消す', as
   assert.equal((await del('del-pass!', '別の名前')).success, false);
   assert.equal((await del('bad', '削除テスト')).success, false);
   assert.equal((await del('del-pass!', '削除テスト')).success, true);
-  for (const table of ['organizations', 'users', 'logs', 'audit_logs', 'sessions', 'approval_requests']) {
+  for (const table of ['organizations', 'users', 'logs', 'audit_logs', 'sessions', 'approval_requests', 'totp']) {
     assert.equal(sql(`select count(*) n from ${table} where org_id = '${o.orgId}'`)[0].n, 0, table);
   }
   assert.deepEqual(total(), { o: before.o - 1, u: before.u - 1, l: before.l - 1 });
@@ -329,5 +329,82 @@ test('運営者用の一覧は Basic 認証が必要で、利用者の情報を�
   assert.equal((await api('listOrgs', { token: admin })).code, 'basic_auth');
   const { orgs } = await api('listOrgs', {}, undefined, BASIC);
   assert.ok(orgs.find((o) => o.orgCode === org.orgCode).users > 0);
-  assert.deepEqual(Object.keys(orgs[0]).sort(), ['createdAt', 'lastUsedAt', 'orgCode', 'orgName', 'users']);
+  assert.deepEqual(Object.keys(orgs[0]).sort(), ['createdAt', 'lastUsedAt', 'orgCode', 'orgName', 'userLimit', 'users']);
+});
+
+// ---------- 2段階認証・契約人数 ----------
+
+/** サーバーの実装とは別に、認証アプリの代わりをする */
+function appCode(secret, shift = 0) {
+  const bits = [...secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + shift));
+  const mac = createHmac('sha1', Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)))).update(msg).digest();
+  return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1e6).padStart(6, '0');
+}
+
+test('2段階認証: 管理画面とスマホにはコードが必要で、同じコードは2回使えない', async () => {
+  const o = await createOrg('2段階認証', 'totp-pass');
+  const go = (totp, client = 'web', id = 'MASTER', pw = 'totp-pass', ip = newIp()) =>
+    api('login', { orgId: o.orgCode, userId: id, passwordHash: sha(pw), client, totp }, ip);
+  const t = (await go()).token, other = (await go()).token;
+  assert.equal((await api('startTotp', { token: t, passwordHash: sha('bad') })).success, false);
+  const { secret, uri } = await api('startTotp', { token: t, passwordHash: sha('totp-pass') });
+  assert.match(uri, new RegExp(`secret=${secret}`));
+  assert.equal((await go()).success, true); // コードを確かめるまでは有効にならない
+  assert.equal((await api('enableTotp', { token: t, totp: '000000' })).success, false);
+  assert.equal((await api('enableTotp', { token: t, totp: appCode(secret, -1) })).success, true);
+  assert.equal((await api('getOrg', { token: other })).code, 'unauthorized'); // ほかの端末は入り直し
+  assert.equal((await api('getOrg', { token: t })).hasTotp, true);
+  assert.equal((await api('startTotp', { token: t, passwordHash: sha('totp-pass') })).success, false); // 上書きできない
+
+  assert.equal((await go()).code, 'totp_required');
+  assert.equal((await go('', 'mobile')).code, 'totp_required');
+  assert.equal((await go(appCode(secret, -1))).code, 'totp_required'); // 使用済み
+  assert.equal((await go(appCode(secret))).success, true);
+  assert.equal((await go(appCode(secret))).success, false);
+  // 重要な操作: ログイン中の本人ならコードは不要、パスワードだけでは不可
+  const proof = { orgId: o.orgCode, passwordHash: sha('totp-pass') };
+  assert.equal((await api('issueRecoveryCode', proof, newIp())).code, 'totp_required');
+  assert.equal((await api('issueRecoveryCode', { ...proof, token: admin }, newIp())).code, 'totp_required'); // 別の組織のログイン
+  const { recoveryCode } = await api('issueRecoveryCode', { ...proof, token: t }, newIp());
+  assert.ok(recoveryCode);
+
+  // 管理者ユーザー: PC はパスワードだけ、解除は組織の管理者ができる
+  await api('register', { token: t, newUserId: 'sub', newPasswordHash: sha('sub') });
+  await api('updateUser', { token: t, targetUserId: 'sub', isAdmin: true });
+  const st = (await go('', 'web', 'sub', 'sub')).token;
+  const s = await api('startTotp', { token: st, passwordHash: sha('sub') });
+  await api('enableTotp', { token: st, totp: appCode(s.secret, -1) });
+  assert.equal((await go('', 'pc', 'sub', 'sub')).success, true);
+  // PC の成功を挟んでも、コードの試行回数は戻らない
+  let r;
+  for (let i = 0; i < 11; i++) { r = await go('000000', 'web', 'sub', 'sub'); await go('', 'pc', 'sub', 'sub'); }
+  assert.match(r.message, /試行回数/);
+  assert.equal((await api('resetUserTotp', { token: st, targetUserId: 'sub' })).success, false);
+  assert.equal((await api('resetUserTotp', { token: t, targetUserId: 'sub' })).success, true);
+  assert.equal((await go('', 'web', 'sub', 'sub')).success, true);
+
+  // 復旧コードで解除される
+  assert.equal((await api('resetMaster', { orgId: o.orgCode, recoveryCode, newPasswordHash: sha('new-pass') }, newIp())).success, true);
+  assert.equal((await go('', 'web', 'MASTER', 'new-pass')).success, true);
+});
+
+test('契約人数の上限は、同時に登録しても超えず、運営者だけが変えられる', async () => {
+  const o = await createOrg('人数テスト', 'limit-pass');
+  const t = (await signIn('MASTER', 'limit-pass', 'web', o.orgCode)).token;
+  const add = (id) => api('register', { token: t, newUserId: id, newPasswordHash: sha('x') });
+  assert.equal((await api('setUserLimit', { token: t, orgId: o.orgCode, userLimit: 99 })).code, 'basic_auth');
+  const set = (n) => api('setUserLimit', { orgId: o.orgCode, userLimit: n }, undefined, BASIC);
+  for (const n of [-1, 1.5, '3']) assert.equal((await set(n)).success, false);
+  assert.equal((await set(3)).success, true);
+  const rs = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map(add));
+  assert.equal(rs.filter((r) => r.success).length, 3);
+  assert.equal(rs.filter((r) => r.code === 'user_limit').length, 3);
+  assert.equal((await api('listUsers', { token: t })).users.length, 3);
+  const used = (await api('listUsers', { token: t })).users[0].userId;
+  assert.equal((await add(used)).code, 'duplicate');
+  assert.equal((await api('getOrg', { token: t })).userLimit, 3);
+  await set(null);
+  assert.equal((await add('g')).success, true);
 });

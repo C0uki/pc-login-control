@@ -13,7 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useAuth } from '../context/AuthContext';
+import { TotpRequired, useAuth } from '../context/AuthContext';
 import { colors } from '../theme';
 
 export default function LoginScreen() {
@@ -21,6 +21,8 @@ export default function LoginScreen() {
   const [code, setCode] = useState('');
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
+  /** null = 2段階認証のコードは不要（サーバーから求められたら入力欄を出す） */
+  const [totp, setTotp] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,6 +37,7 @@ export default function LoginScreen() {
     try {
       await action(); // 成功すると、次の画面に自動で切り替わる
     } catch (e) {
+      if (e instanceof TotpRequired) setTotp('');
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
@@ -45,7 +48,7 @@ export default function LoginScreen() {
   const submitLogin = () =>
     submit(
       !userId.trim() ? 'ユーザーIDを入力してください。' : !password ? 'パスワードを入力してください。' : null,
-      () => signIn(userId.trim(), password),
+      () => signIn(userId.trim(), password, totp ?? ''),
     );
 
   const message = error ?? notice;
@@ -107,6 +110,21 @@ export default function LoginScreen() {
               autoCapitalize="none"
               onSubmitEditing={submitLogin}
             />
+            {totp !== null && (
+              <>
+                <Text style={styles.label}>認証アプリの6桁のコード</Text>
+                <TextInput
+                  {...inputProps}
+                  accessibilityLabel="認証アプリの6桁のコード"
+                  value={totp}
+                  onChangeText={setTotp}
+                  keyboardType="number-pad"
+                  textContentType="oneTimeCode"
+                  maxLength={6}
+                  onSubmitEditing={submitLogin}
+                />
+              </>
+            )}
           </>
         ) : (
           <>

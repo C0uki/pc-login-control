@@ -58,6 +58,7 @@ export function login(
   orgCode: string,
   userId: string,
   password: string,
+  totp = '',
 ): Promise<LoginResult> {
   return postToApi<LoginResult>({
     action: 'login',
@@ -65,6 +66,7 @@ export function login(
     orgId: orgCode,
     userId,
     passwordHash: hashPassword(password),
+    totp,
   });
 }
 

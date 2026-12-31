@@ -10,6 +10,8 @@ import {
   verifyPassword, type Limit, type Row,
 } from './security';
 
+import { matchStep, newSecret } from './totp';
+
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
@@ -40,7 +42,8 @@ const ACTIONS: Record<string, (c: Ctx) => Promise<ApiResult>> = {
   requestApproval, checkApproval, cancelApproval, listRequests, respondRequest,
   getLogs, listUsers, register, updateUser, deleteUser,
   getOrg: getOrgSettings, setRegistrationCode, setAutoLock, setLogRetention, selfRegister,
-  changePassword, issueRecoveryCode, resetMaster, deleteOrg, getAudit, listOrgs,
+  changePassword, issueRecoveryCode, resetMaster, deleteOrg, getAudit, listOrgs, setUserLimit,
+  startTotp, enableTotp, disableTotp, resetUserTotp,
 };
 
 interface Ctx {
@@ -129,16 +132,30 @@ async function listOrgs(c: Ctx): Promise<ApiResult> {
   await requireOperator(c);
   const rows = await all(
     c.db,
-    `select o.name, o.org_code, o.created_at,
+    `select o.name, o.org_code, o.created_at, o.user_limit,
             (select count(*) from users u where u.org_id = o.org_id) as users,
             (select max(l.created_at) from logs l where l.org_id = o.org_id) as last_used
        from organizations o order by o.created_at desc limit 1000`,
   );
   return ok('OK', {
     orgs: rows.map((r) => ({
-      orgName: r.name, orgCode: formatCode(r.org_code), createdAt: r.created_at, users: r.users, lastUsedAt: r.last_used,
+      orgName: r.name, orgCode: formatCode(r.org_code), createdAt: r.created_at, users: r.users, userLimit: r.user_limit,
+      lastUsedAt: r.last_used,
     })),
   });
+}
+
+/** 運営者用: 契約人数の上限（null = 上限なし）。すでに超えている場合も、登録済みのユーザーは使い続けられる */
+async function setUserLimit(c: Ctx): Promise<ApiResult> {
+  await requireOperator(c);
+  const org = await findOrg(c);
+  const n = c.data.userLimit;
+  if (n !== null && (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 1_000_000)) {
+    throw new ApiError('人数は0以上の整数で指定してください');
+  }
+  await run(c.db, 'update organizations set user_limit = ? where org_id = ?', n, org.org_id);
+  await audit(c.db, { org, userId: 'OPERATOR', userName: '運営者' }, 'user_limit', n === null ? '上限なし' : `${n}人`);
+  return ok('人数の上限を保存しました', { userLimit: n });
 }
 
 /** 組織の作成は、管理画面の Basic 認証を知っている人だけができる */
@@ -182,6 +199,10 @@ async function authenticate(c: Ctx): Promise<Auth> {
   const token = str(data.token);
   if (!token) return authenticatePassword(c);
 
+  return authenticateToken(db, token);
+}
+
+async function authenticateToken(db: D1Database, token: string): Promise<Auth> {
   const s = await first(
     db, "select * from sessions where token_hash = ? and kind in ('web', 'mobile') and expires_at > ?",
     await sha256Hex(token), isoAfter(0),
@@ -195,7 +216,8 @@ async function authenticate(c: Ctx): Promise<Auth> {
   return userAuth(org, u);
 }
 
-async function authenticatePassword(c: Ctx): Promise<Auth> {
+/** 2段階認証を設定した人は、コードも確かめる。PC のロック解除（API を使えない）だけは対象外 */
+async function authenticatePassword(c: Ctx, skipTotp = false): Promise<Auth> {
   const { db, data, ip } = c;
   const hash = passHash(data.passwordHash);
   const org = await findOrg(c);
@@ -210,9 +232,44 @@ async function authenticatePassword(c: Ctx): Promise<Auth> {
 
   const auth = await checkPassword(db, org, userId, hash);
   if (!auth) throw new ApiError('IDまたはパスワードが正しくありません');
+  if (!skipTotp) await checkTotp(c, auth); // 失敗は試行回数に数えたままにする
   await clearLimit(db, perUser);
   for (const l of others) await refund(db, l);
   return auth;
+}
+
+const totpLimit = ({ org, userId }: Auth): Limit =>
+  ({ key: `totp:${org.org_id}:${userId}`, max: 10, windowSec: 10 * MIN });
+
+async function checkTotp({ db, data }: Ctx, auth: Auth): Promise<void> {
+  const t = await first(
+    db, 'select * from totp where org_id = ? and user_id = ? and enabled = 1', auth.org.org_id, auth.userId,
+  );
+  if (!t) return;
+  // ログイン中の本人なら、ログイン時に確認済み
+  const token = str(data.token);
+  if (token) {
+    const current = await authenticateToken(db, token);
+    if (current.org.org_id === auth.org.org_id && current.userId === auth.userId) return;
+  }
+  const code = str(data.totp).normalize('NFKC').replace(/\s/g, '');
+  if (!code) throw new ApiError('認証アプリに表示された6桁のコードを入力してください', { code: 'totp_required' });
+  // パスワードの試行回数とは別に数える（PC のロック解除に成功すると、そちらは0に戻るため）
+  const limit = totpLimit(auth);
+  if (!(await hit(db, limit))) throw new ApiError(TOO_MANY);
+  if (!(await useTotp(db, t, code))) throw new ApiError('認証コードが正しくありません', { code: 'totp_required' });
+  await clearLimit(db, limit);
+}
+
+/** コードを1回だけ使えるように、使った時間枠を記録する */
+async function useTotp(db: D1Database, t: Row, code: string): Promise<boolean> {
+  const step = await matchStep(t.secret, code);
+  if (step === null) return false;
+  const r = await run(
+    db, 'update totp set last_step = ?1, enabled = 1 where org_id = ?2 and user_id = ?3 and secret = ?4 and last_step < ?1',
+    step, t.org_id, t.user_id, t.secret,
+  );
+  return r.meta.changes > 0;
 }
 
 async function checkPassword(db: D1Database, org: Row, userId: string, hash: string): Promise<Auth | null> {
@@ -282,7 +339,7 @@ async function createSession(db: D1Database, token: string, orgId: string, userI
 async function login(c: Ctx): Promise<ApiResult> {
   const { db, data } = c;
   const kind: Kind = data.client === 'web' || data.client === 'mobile' ? data.client : 'pc';
-  const auth = await authenticatePassword(c);
+  const auth = await authenticatePassword(c, kind === 'pc');
   const { org, userId, userName, isMaster, isAdmin } = auth;
   if (kind === 'web' && !isAdmin) throw new ApiError('このユーザーには管理者権限がありません');
 
@@ -475,24 +532,32 @@ const recordLog = (db: D1Database, orgId: string, userId: string, userName: stri
 
 // ---------- ユーザー管理（管理者） ----------
 
+/** 登録できたら true、同じ ID があれば false。契約人数の上限は、同時に登録しても超えない */
 async function insertUser(db: D1Database, orgId: string, id: string, name: string, hash: string): Promise<boolean> {
   const r = await run(
     db,
-    `insert into users (org_id, user_id, user_name, hashed_password) values (?, ?, ?, ?)
+    `insert into users (org_id, user_id, user_name, hashed_password)
+     select ?1, ?2, ?3, ?4 from organizations o
+      where o.org_id = ?1 and (o.user_limit is null or (select count(*) from users where org_id = ?1) < o.user_limit)
      on conflict (org_id, user_id) do nothing`,
     orgId, id, name, await hashForStorage(hash),
   );
-  return r.meta.changes > 0;
+  if (r.meta.changes > 0) return true;
+  if (await first(db, 'select 1 from users where org_id = ? and user_id = ?', orgId, id)) return false;
+  throw new ApiError('契約人数の上限に達しているため、登録できません。システム提供者にご連絡ください。', { code: 'user_limit' });
 }
 
 async function listUsers(c: Ctx): Promise<ApiResult> {
   const { org } = await requireAdmin(c);
   const rows = await all(
-    c.db, 'select user_id, user_name, role, created_at from users where org_id = ? order by created_at asc, user_id asc',
+    c.db,
+    `select u.user_id, u.user_name, u.role, u.created_at, coalesce(t.enabled, 0) as totp
+       from users u left join totp t on t.org_id = u.org_id and t.user_id = u.user_id
+      where u.org_id = ? order by u.created_at asc, u.user_id asc`,
     org.org_id,
   );
   return ok('OK', {
-    users: rows.map((r) => ({ userId: r.user_id, userName: r.user_name, isAdmin: r.role === 'admin', createdAt: r.created_at })),
+    users: rows.map((r) => ({ userId: r.user_id, userName: r.user_name, isAdmin: r.role === 'admin', hasTotp: r.totp === 1, createdAt: r.created_at })),
   });
 }
 
@@ -544,9 +609,13 @@ async function deleteUser(c: Ctx): Promise<ApiResult> {
   );
   if (!r.meta.changes) throw new ApiError(NOT_EDITABLE);
   await revokeSessions(c.db, org.org_id, id);
+  await removeTotp(c.db, org.org_id, id);
   await audit(c.db, auth, 'user_delete', id);
   return ok('ユーザーを削除しました', { userId: id });
 }
+
+const removeTotp = (db: D1Database, orgId: string, userId: string) =>
+  run(db, 'delete from totp where org_id = ? and user_id = ?', orgId, userId);
 
 /** スマホのログインを無効にする。PC のセッションはログアウトの記録用に残す */
 const revokeSessions = (db: D1Database, orgId: string, userId: string) =>
@@ -556,11 +625,12 @@ const revokeSessions = (db: D1Database, orgId: string, userId: string) =>
 
 async function getOrgSettings(c: Ctx): Promise<ApiResult> {
   const { org, isMaster, userId, userName } = await requireAdmin(c);
+  const t = await first(c.db, 'select enabled from totp where org_id = ? and user_id = ?', org.org_id, userId);
   return ok('OK', {
     orgCode: formatCode(org.org_code), orgName: org.name,
     registrationCode: org.registration_code ?? '', autoLockMinutes: org.auto_lock_minutes,
     logRetentionDays: org.log_retention_days, hasRecoveryCode: Boolean(org.recovery_hash),
-    isMaster, userId, userName,
+    isMaster, userId, userName, hasTotp: t?.enabled === 1, userLimit: org.user_limit,
   });
 }
 
@@ -600,7 +670,7 @@ async function setLogRetention(c: Ctx): Promise<ApiResult> {
 async function deleteOrg(c: Ctx): Promise<ApiResult> {
   const { org } = await confirmMaster(c);
   if (str(c.data.confirmName) !== org.name) throw new ApiError('組織名が一致しません');
-  const tables = ['sessions', 'approval_requests', 'logs', 'audit_logs', 'users', 'organizations'];
+  const tables = ['totp', 'sessions', 'approval_requests', 'logs', 'audit_logs', 'users', 'organizations'];
   await c.db.batch(tables.map((t) => c.db.prepare(`delete from ${t} where org_id = ?`).bind(org.org_id)));
   return ok('組織を削除しました');
 }
@@ -637,7 +707,7 @@ async function issueRecoveryCode(c: Ctx): Promise<ApiResult> {
   return ok('復旧コードを発行しました', { recoveryCode: recovery.code });
 }
 
-/** 管理者パスワードを忘れたとき。コードは1回だけ使え、新しいコードに置き換わる */
+/** 管理者パスワードや認証アプリをなくしたとき。コードは1回だけ使え、新しいコードに置き換わる */
 async function resetMaster(c: Ctx): Promise<ApiResult> {
   const org = await findOrg(c);
   const limit: Limit = { key: `recover:${org.org_id}:${c.ip}`, max: 5, windowSec: 15 * MIN };
@@ -652,8 +722,74 @@ async function resetMaster(c: Ctx): Promise<ApiResult> {
   );
   if (!r.meta.changes) throw new ApiError('復旧コードが正しくありません');
   await revokeSessions(c.db, org.org_id, 'MASTER');
+  await removeTotp(c.db, org.org_id, 'MASTER');
   await audit(c.db, { org, userId: 'MASTER', userName: '管理者' }, 'master_recover');
   return ok('管理者パスワードを再設定しました', { recoveryCode: recovery.code });
+}
+
+// ---------- 2段階認証（管理者） ----------
+
+/** ログイン中の本人が、パスワードをもう一度入力したか */
+async function confirmSelf(c: Ctx): Promise<Auth> {
+  const current = await requireAdmin(c);
+  if (!str(c.data.token)) throw unauthorized();
+  const data = { ...c.data, orgId: current.org.org_id, userId: current.userId };
+  const auth = await authenticatePassword({ ...c, data });
+  if (auth.userId !== current.userId) throw new ApiError('パスワードが正しくありません');
+  return auth;
+}
+
+/** 秘密鍵を作る。enableTotp でコードを確かめるまでは有効にならない */
+async function startTotp(c: Ctx): Promise<ApiResult> {
+  const { org, userId } = await confirmSelf(c);
+  const secret = newSecret();
+  const r = await run(
+    c.db,
+    `insert into totp (org_id, user_id, secret) values (?, ?, ?)
+     on conflict (org_id, user_id) do update set secret = excluded.secret, last_step = 0 where enabled = 0`,
+    org.org_id, userId, secret,
+  );
+  if (!r.meta.changes) throw new ApiError('2段階認証は設定済みです');
+  const label = /^[\w.-]{1,30}$/.test(userId) ? ` ${userId}` : '';
+  return ok('OK', {
+    secret, uri: `otpauth://totp/PCLoginControl:${formatCode(org.org_code)}${encodeURIComponent(label)}?secret=${secret}&issuer=PCLoginControl`,
+  });
+}
+
+async function enableTotp(c: Ctx): Promise<ApiResult> {
+  const auth = await requireAdmin(c);
+  const { org, userId } = auth;
+  if (!(await hit(c.db, totpLimit(auth)))) throw new ApiError(TOO_MANY);
+  const t = await first(c.db, 'select * from totp where org_id = ? and user_id = ? and enabled = 0', org.org_id, userId);
+  if (!t) throw new ApiError('最初から設定し直してください');
+  if (!(await useTotp(c.db, t, str(c.data.totp).normalize('NFKC').replace(/\s/g, '')))) {
+    throw new ApiError('認証コードが正しくありません。端末の時計が合っているかも確認してください。');
+  }
+  // パスワードだけでログインした、ほかの端末を締め出す
+  await run(
+    c.db, "delete from sessions where org_id = ? and user_id = ? and kind <> 'pc' and token_hash <> ?",
+    org.org_id, userId, await sha256Hex(str(c.data.token)),
+  );
+  await audit(c.db, auth, 'totp_on');
+  return ok('2段階認証を設定しました');
+}
+
+async function disableTotp(c: Ctx): Promise<ApiResult> {
+  const auth = await confirmSelf(c);
+  await removeTotp(c.db, auth.org.org_id, auth.userId);
+  await audit(c.db, auth, 'totp_off');
+  return ok('2段階認証を解除しました');
+}
+
+/** 管理者に指定したユーザーが認証アプリをなくしたとき、組織の管理者が解除する */
+async function resetUserTotp(c: Ctx): Promise<ApiResult> {
+  const auth = await requireMaster(c);
+  const id = text(c.data.targetUserId, 'ユーザーID', 64);
+  if (id === 'MASTER') throw new ApiError('自分の2段階認証は「設定」から解除してください');
+  await removeTotp(c.db, auth.org.org_id, id);
+  await revokeSessions(c.db, auth.org.org_id, id);
+  await audit(c.db, auth, 'totp_reset', id);
+  return ok('2段階認証を解除しました');
 }
 
 // ---------- 登録フォーム（利用者本人・認証不要） ----------
@@ -684,7 +820,7 @@ async function health({ db }: Ctx): Promise<ApiResult> {
   let tablesReady = false;
   try {
     await first(db, 'select org_code from organizations limit 1');
-    await first(db, 'select id from audit_logs limit 1');
+    await first(db, 'select secret from totp limit 1');
     tablesReady = true;
   } catch (e) {
     console.error('health:', e);

@@ -40,14 +40,19 @@
         <label for="loginPw">パスワード</label>
         <input id="loginPw" type="password" autocomplete="current-password" />
       </div>
+      <div id="totpField" class="field hidden">
+        <label for="loginTotp">認証アプリの6桁のコード</label>
+        <input id="loginTotp" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" />
+        <p class="hint">認証アプリをなくした場合: 組織の管理者は、下のリンクから復旧コードで解除できます。それ以外の管理者は、組織の管理者に解除を頼んでください。</p>
+      </div>
       <button id="loginBtn" class="primary-btn wide">ログイン</button>
-      <p class="switch"><button type="button" id="showRecover" class="link-btn">管理者パスワードを忘れた</button></p>
+      <p class="switch"><button type="button" id="showRecover" class="link-btn">管理者パスワードを忘れた・認証アプリをなくした</button></p>
       <p class="switch">はじめて使う方は <button type="button" id="showCreate" class="link-btn">組織を作成</button></p>
     </form>
 
     <form id="recoverView" class="card hidden">
       <h1>管理者パスワードの再設定</h1>
-      <p class="hint">組織の作成時に控えた復旧コードを使います。ユーザーのパスワードは、管理者が「ユーザー」画面で再設定できます。</p>
+      <p class="hint">組織の作成時に控えた復旧コードを使います。2段階認証も解除されます。ユーザーのパスワードは、管理者が「ユーザー」画面で再設定できます。</p>
       <p id="recoverError" class="msg error hidden" role="alert"></p>
       <div class="field"><label for="recOrg">組織コード</label>
         <input id="recOrg" type="text" placeholder="例: K7QM-4XPD" autocapitalize="characters" spellcheck="false" /></div>
@@ -182,6 +187,20 @@
           <p class="hint">利用者が自分でパスワードを変えられるページです。このURLを伝えてください。</p>
           <div class="copy-box"><code id="pwUrl"></code><button type="button" id="copyPwUrl" class="ghost-btn">コピー</button></div>
         </div>
+        <div class="card">
+          <div class="card-head"><h2>自分の2段階認証</h2><span id="totpState" class="pill"></span></div>
+          <p class="hint">管理画面とスマホアプリへのログインに、認証アプリ（Google Authenticator など）のコードも必要にします。PCのロック解除は、パスワードだけのままです。</p>
+          <form id="totpForm" class="field"><label for="totpPw">自分のパスワード</label>
+            <div class="row"><input id="totpPw" type="password" autocomplete="current-password" /><button id="totpSubmit" class="primary-btn"></button></div></form>
+          <form id="totpSetup" class="hidden">
+            <p>1. 認証アプリでQRコードを読み取る</p>
+            <canvas id="totpQr" role="img" aria-label="2段階認証の設定用QRコード"></canvas>
+            <p class="hint center">読み取れない場合は <a id="totpLink" href="#">認証アプリを開く</a> か、次のキーを入力してください。</p>
+            <div class="copy-box"><code id="totpSecret"></code><button type="button" id="copyTotp" class="ghost-btn">コピー</button></div>
+            <div class="field"><label for="totpCode">2. 表示された6桁のコードを入力する</label>
+              <div class="row"><input id="totpCode" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" /><button class="primary-btn">有効にする</button></div></div>
+          </form>
+        </div>
         <div id="masterSettings">
           <form id="retentionForm" class="card">
             <h2>ログの保存期間</h2>
@@ -231,6 +250,7 @@
         <p id="uPwHint" class="hint"></p>
       </div>
       <label id="uAdminRow" class="check"><input id="uAdmin" type="checkbox" /> 管理者にする（ユーザー管理、承認、設定ができます）</label>
+      <button type="button" id="uTotpReset" class="link-btn hidden">2段階認証を解除（認証アプリをなくしたとき）</button>
       <div class="dialog-actions">
         <button type="button" id="userCancel" class="ghost-btn">キャンセル</button>
         <button id="userSave" class="primary-btn"></button>
@@ -276,6 +296,7 @@
 
   <script src="console/sha256.js"></script>
   <script src="console/csv.js"></script>
+  <script src="console/qr.js"></script>
   <script src="console/app.js"></script>
 </body>
 </html>

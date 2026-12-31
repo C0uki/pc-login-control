@@ -14,15 +14,28 @@
             n.append(...content);
         return n;
     };
+    async function api(body) {
+        const res = await fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const r = await res.json();
+        if (!r.success)
+            throw new Error(r.message);
+        return r;
+    }
+    function limitButton(o) {
+        const b = el('button', 'ghost-btn', '人数の上限');
+        b.addEventListener('click', () => {
+            const v = prompt(o.orgName + ' の契約人数（空欄にすると上限なし）', o.userLimit === null ? '' : String(o.userLimit));
+            if (v === null)
+                return;
+            api({ action: 'setUserLimit', orgId: o.orgCode, userLimit: v.trim() ? Number(v.normalize('NFKC')) : null })
+                .then(load, (e) => alert(e instanceof Error ? e.message : String(e)));
+        });
+        return b;
+    }
     async function load() {
         const list = document.getElementById('orgs');
         try {
-            const res = await fetch('/api', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'listOrgs' }),
-            });
-            const r = await res.json();
-            if (!r.success)
-                throw new Error(r.message);
+            const r = await api({ action: 'listOrgs' });
             document.getElementById('summary').textContent =
                 r.orgs.length + '組織 ／ ' + r.orgs.reduce((n, o) => n + o.users, 0) + 'ユーザー';
             list.replaceChildren(...(r.orgs.length ? r.orgs.map((o) => el('li', '', [
@@ -30,7 +43,8 @@
                     el('div', 'title', o.orgName),
                     el('div', 'sub', o.orgCode + ' ／ 作成 ' + day(o.createdAt) + ' ／ 最終利用 ' + day(o.lastUsedAt)),
                 ]),
-                el('span', 'pill', o.users + '人'),
+                el('span', 'pill', o.users + (o.userLimit === null ? '' : ' / ' + o.userLimit) + '人'),
+                limitButton(o),
             ])) : [el('li', 'empty', 'まだ組織がありません。')]));
         }
         catch (e) {

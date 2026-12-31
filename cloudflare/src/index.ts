@@ -20,7 +20,7 @@ const PUBLIC_PATHS = new Set([
   '/console/register.js', '/console/password.js', '/console/sha256.js',
 ]);
 // CONSOLE_PUBLIC=1 のときだけ、Basic 認証なしで開けるようにする
-const CONSOLE_PATHS = new Set(['/', '/index.html', '/console/app.js', '/console/csv.js']);
+const CONSOLE_PATHS = new Set(['/', '/index.html', '/console/app.js', '/console/csv.js', '/console/qr.js']);
 
 const isPublic = (path: string, env: Env) =>
   PUBLIC_PATHS.has(path) || (env.CONSOLE_PUBLIC === '1' && CONSOLE_PATHS.has(path));

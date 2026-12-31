@@ -40,10 +40,12 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     action: 'changePassword', orgId: inp('org').value, userId: inp('userId').value,
-                    passwordHash: sha256(inp('oldPw').value), newPasswordHash: sha256(inp('pw').value),
+                    passwordHash: sha256(inp('oldPw').value), newPasswordHash: sha256(inp('pw').value), totp: inp('totp').value,
                 }),
             });
             const r = await res.json();
+            if (r.code === 'totp_required')
+                $('totpField').classList.remove('hidden');
             if (!r.success) {
                 fail(r.message);
                 return;

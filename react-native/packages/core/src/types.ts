@@ -22,8 +22,8 @@ export interface PcUser {
 export interface BaseResult {
   success: boolean;
   message: string;
-  /** unauthorized = ログインし直しが必要 */
-  code?: 'unauthorized';
+  /** unauthorized = ログインし直しが必要 / totp_required = 2段階認証のコードが必要 */
+  code?: 'unauthorized' | 'totp_required';
 }
 
 export interface OrgInfoResult extends BaseResult {
