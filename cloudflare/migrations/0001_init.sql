@@ -1,11 +1,6 @@
 -- =====================================================
 -- PC Login Control — Cloudflare D1 (SQLite) スキーマ
---   supabase/schema.sql と同じ4テーブル。Postgres 固有の部分を置き換えています。
---   ・uuid       → text（アプリ側で crypto.randomUUID() を採番）
---   ・timestamptz → text（UTC の ISO 8601。例: 2026-12-03T01:02:03.456Z）
---   ・identity   → integer primary key autoincrement
---   ・updated_at トリガー → アプリ側（handlers.ts の register）で更新
---   ・RLS        → 不要（D1 は Worker のバインディング経由でのみアクセス可能）
+--   基本の4テーブル。日時は UTC の ISO 8601 文字列で保存します。
 -- =====================================================
 
 create table if not exists organizations (

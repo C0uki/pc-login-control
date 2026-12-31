@@ -5,21 +5,7 @@ Electron 版を **React Native** で再構築したモノレポです。
 - **`pc-windows`** … React Native for Windows 製のキオスク・ログインクライアント（Electron 版の移植）
 - **`mobile`** … React Native (iOS / Android) 製のモバイル承認アプリ（スマホから PC ログインを承認 / ログ閲覧）
 - **`packages/core`** … 両アプリ共通の TypeScript（API クライアント / SHA-256 / 型）
-- バックエンドは従来どおり **Google Apps Script**（`../gas/Code.gs`）
-
-```
-┌──────────────────────────┐   ①requestApproval    ┌──────────────────────┐
-│  pc-windows (Windows PC) │ ───────────────────▶  │  Google Apps Script  │
-│  ・キオスクログイン画面  │ ◀── ④checkApproval ──  │  (Web API)           │
-│  ・ショートカット遮断    │                        └─────────┬────────────┘
-└──────────────────────────┘                                 │ 読み書き
-                                                   ┌─────────▼────────────┐
-┌──────────────────────────┐   ②listRequests       │  Google Spreadsheet  │
-│  mobile (iOS / Android)  │ ───────────────────▶  │  ・ユーザーマスター  │
-│  ・承認 / 拒否           │ ◀── ③respondRequest ─  │  ・利用ログ          │
-│  ・利用ログ閲覧          │                        │  ・認証リクエスト    │
-└──────────────────────────┘                        └──────────────────────┘
-```
+- API は [`../cloudflare/`](../cloudflare/)（Cloudflare Workers + D1）
 
 ---
 
@@ -43,19 +29,10 @@ cd react-native
 npm install          # workspaces 一括インストール
 ```
 
-## 2. バックエンド URL と組織IDの設定
+## 2. 接続先
 
-`packages/core/src/config.ts` を設定します。
-
-```ts
-export const API_URL = 'https://<owner-app>.vercel.app/api'; // オーナー共通の固定URL
-export const ORG_ID  = 'あなたの組織ID';                      // 管理コンソールの「組織を作成」で取得
-```
-
-- `API_URL` はオーナーが運用する Vercel API（全組織共通）。
-- `ORG_ID` は導入者ごとの組織ID。`setOrgId()` で実行時に上書きも可能です。
-
-（バックエンド／管理コンソールのセットアップは [`../server/README.md`](../server/README.md) を参照。）
+接続先は `packages/core/src/config.ts` の `API_URL` です。
+組織コードはアプリの初回起動時に入力し、端末に保存されます。
 
 型チェックだけ先に確認する場合:
 
@@ -123,15 +100,11 @@ npm run ios                # iOS 実行（macOS）
 
 ---
 
-## 5. 使い方（モバイル承認フロー）
+## 5. 動作の流れ
 
-1. **モバイル**アプリでユーザー（またはマスター）としてログイン
-2. **PC**（pc-windows）でユーザーIDを入力し「📱 スマホで承認する」をタップ
-3. **モバイル**の「承認」タブに PC のログイン要求が表示される → **承認**
-4. **PC** が承認を検知してログイン（バックグラウンドへ）
-5. ログイン/ログアウトは GAS の「利用ログ」に記録され、**モバイル**の「利用ログ」タブで確認できる
-
-従来どおり、PC 側で **ID + パスワード直接ログイン** も利用できます。
+- **PC**: 組織コードの入力（初回だけ）→ ロック画面 → 利用中 → 「利用を終了する」または無操作で自動ロック
+- **スマホ承認**: PCとスマホの両方に2桁の確認番号を表示。依頼は2分で期限切れになり、同じ人への依頼は最新の1件だけ有効
+- **組織の変更**: PCでは、今の組織の管理者パスワードが必要
 
 ---
 
@@ -143,9 +116,9 @@ react-native/
 ├── packages/core/              # 共通TS（API / crypto / types）
 │   └── src/{api,crypto,types,config,index}.ts
 ├── pc-windows/                 # RN for Windows（キオスク）
-│   ├── src/{App,theme}.tsx
-│   ├── src/screens/LoginScreen.tsx
-│   ├── src/lib/approval.ts
+│   ├── src/{App,ui}.tsx, theme.ts
+│   ├── src/screens/{Setup,Login,Session}Screen.tsx
+│   ├── src/lib/{approval,useAutoLock}.ts
 │   ├── src/native/KioskModule.ts
 │   └── windows-native/KioskModule.cs   # C# ネイティブモジュール
 └── mobile/                     # RN モバイル（承認アプリ）
