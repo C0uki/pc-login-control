@@ -31,6 +31,7 @@ use super::{Key, blocks, is_test_exit};
 
 pub const CAN_LOCK: bool = true;
 
+static TRACE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static LOCKED: AtomicBool = AtomicBool::new(false);
 /// 本体の窓
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -122,6 +123,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
             up: matches!(wparam as u32, WM_KEYUP | WM_SYSKEYUP),
             ours: foreground_is_ours(),
         };
+        TRACE.lock().unwrap().push(format!("key {:#x} up={} ours={} locked={}", key.vk, key.up, key.ours, LOCKED.load(SeqCst)));
         if is_test_exit(key) {
             // 記録の送信に時間がかかるため、フックの外で行う
             unsafe { PostMessageW(HELPER.load(SeqCst) as HWND, WM_TEST_EXIT, 0, 0) };
@@ -241,6 +243,9 @@ pub fn minimize() {
 
 /// ロック中に定期的に呼ぶ。他のアプリが前に出ていたら、ロック画面に戻す
 pub fn guard() {
+    for line in std::mem::take(&mut *TRACE.lock().unwrap()) {
+        crate::log(&line);
+    }
     if foreground_is_ours() && unsafe { IsIconic(main_window()) } == 0 {
         return;
     }
@@ -251,6 +256,12 @@ pub fn guard() {
         SendInput(1, &nothing, size_of::<INPUT>() as i32);
     }
     front();
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(fg, name.as_mut_ptr(), 64);
+        crate::log(&format!("guard: ours={} fg={}", foreground_is_ours(), String::from_utf16_lossy(&name[..n as usize])));
+    }
 }
 
 pub fn idle_secs() -> Option<u64> {

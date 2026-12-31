@@ -26,7 +26,8 @@ jobs:
           cache: npm
           cache-dependency-path: cloudflare/package-lock.json
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             ~/.cargo/registry
@@ -35,6 +36,13 @@ jobs:
       - run: cargo clippy --locked -- -D warnings
       - run: cargo test --locked --features test-build
       - run: cargo build --locked --release --features test-build
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            windows/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: 実際に動かして、ロックが外れないか確認
         env:
           PCLC_API_URL: http://127.0.0.1:8787/api
