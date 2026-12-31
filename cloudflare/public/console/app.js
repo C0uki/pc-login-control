@@ -170,7 +170,7 @@ function submitCreate() {
     fail('');
     void busy('createBtn', async () => {
         const r = await api('createOrg', {
-            orgName: inp('orgName').value, masterPasswordHash: sha256(pw), signupCode: inp('signupCode').value,
+            orgName: inp('orgName').value, masterPasswordHash: sha256(pw),
         });
         $('createView').reset();
         try {
@@ -436,7 +436,6 @@ async function init() {
     setInterval(poll, POLL_MS);
     document.addEventListener('visibilitychange', poll);
     api('health').then((h) => {
-        show('signupCodeRow', Boolean(h.signupCodeRequired));
         if (!h.tablesReady)
             setError('setupWarning', 'データベースの準備ができていません。システム提供者は「npm run migrate」を実行してください。');
     }, (e) => setError('setupWarning', errMsg(e)));

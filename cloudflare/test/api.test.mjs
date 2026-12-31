@@ -17,9 +17,10 @@ const sql = (q) => JSON.parse(sh('d1', 'execute', 'DB', '--json', '--command', q
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 let ipSeq = 0;
 const newIp = () => `10.0.0.${++ipSeq}`;
-const api = async (action, body = {}, ip = '10.1.1.1') =>
+const BASIC = { Authorization: 'Basic ' + btoa('u:p') };
+const api = async (action, body = {}, ip = '10.1.1.1', headers = {}) =>
   (await fetch(`${BASE}/api`, {
-    method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify({ action, ...body }),
+    method: 'POST', headers: { 'CF-Connecting-IP': ip, ...headers }, body: JSON.stringify({ action, ...body }),
   })).json();
 
 let proc, org, admin;
@@ -37,7 +38,7 @@ before(async () => {
   for (let i = 0; ; i++) {
     try { await fetch(`${BASE}/api`); break; } catch { assert.ok(i < 100, 'Worker が起動しません'); await new Promise((r) => setTimeout(r, 300)); }
   }
-  org = await api('createOrg', { orgName: 'テスト事務所', masterPasswordHash: sha('masterpass') });
+  org = await api('createOrg', { orgName: 'テスト事務所', masterPasswordHash: sha('masterpass') }, undefined, BASIC);
   admin = (await api('login', { orgId: org.orgCode, passwordHash: sha('masterpass'), client: 'web' })).token;
   const r = await api('register', { token: admin, newUserId: 'yamada', newUserName: '山田', newPasswordHash: sha('pw') });
   assert.equal(r.success, true, r.message);
@@ -57,6 +58,26 @@ test('Basic 認証は管理画面だけにかかり、登録フォームは開�
   for (const p of ['/register?org=X', '/register.html?org=X', '/styles.css', '/console/register.js', '/console/sha256.js']) {
     assert.equal((await fetch(BASE + p)).status, 200, p);
   }
+});
+
+test('組織の作成には、同じサイトからの Basic 認証が必要', async () => {
+  const count = () => sql('select count(*) n from organizations')[0].n;
+  const n = count();
+  const create = (headers, action = 'createOrg') => fetch(`${BASE}/api`, {
+    method: 'POST', headers, body: JSON.stringify({ action, orgName: '不正', masterPasswordHash: sha('x') }),
+  });
+  const wrong = { Authorization: 'Basic ' + btoa('u:x') };
+  for (const res of [
+    await create({}), await create({}, ' createOrg '), await create(wrong),
+    await create({ ...BASIC, 'Sec-Fetch-Site': 'cross-site' }), await create({ ...BASIC, 'Sec-Fetch-Site': 'same-site' }),
+  ]) {
+    assert.equal(res.status, 401);
+    assert.match(res.headers.get('WWW-Authenticate'), /^Basic /);
+    assert.equal((await res.json()).code, 'basic_auth');
+  }
+  assert.equal(count(), n);
+  assert.equal((await (await create({ ...BASIC, 'Sec-Fetch-Site': 'same-origin' })).json()).success, true);
+  assert.equal(count(), n + 1);
 });
 
 test('組織コードは表記ゆれを吸収し、組織IDも使える', async () => {

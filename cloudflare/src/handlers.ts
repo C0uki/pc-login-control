@@ -12,7 +12,6 @@ import {
 
 export interface Env {
   DB: D1Database;
-  SIGNUP_CODE?: string;
   ASSETS: Fetcher;
   BASIC_USER?: string; // 管理画面の Basic 認証（wrangler secret）
   BASIC_PASS?: string;
@@ -40,13 +39,17 @@ const ACTIONS: Record<string, (c: Ctx) => Promise<ApiResult>> = {
   getOrg: getOrgSettings, setRegistrationCode, setAutoLock, selfRegister,
 };
 
-interface Ctx { db: D1Database; env: Env; data: RequestData; ip: string; }
+interface Ctx {
+  db: D1Database; data: RequestData; ip: string;
+  /** 管理画面の Basic 認証を通った、同じサイトからの操作か */
+  operator: () => Promise<boolean>;
+}
 
-export async function handle(data: RequestData, env: Env, ip: string): Promise<ApiResult> {
+export async function handle(data: RequestData, env: Env, ip: string, operator: Ctx['operator']): Promise<ApiResult> {
   const action = str(data.action);
   if (!Object.hasOwn(ACTIONS, action)) return { success: false, message: '不正なアクションです' };
   try {
-    return await ACTIONS[action]({ db: env.DB, env, data, ip });
+    return await ACTIONS[action]({ db: env.DB, data, ip, operator });
   } catch (e) {
     if (e instanceof ApiError) return { success: false, message: e.message, ...e.extra };
     throw e;
@@ -103,11 +106,12 @@ async function findOrg({ db, data, ip }: Ctx): Promise<Row> {
   return org;
 }
 
-async function createOrg({ db, env, data, ip }: Ctx): Promise<ApiResult> {
-  if (!(await hit(db, { key: `create:${ip}`, max: 10, windowSec: HOUR }))) throw new ApiError(TOO_MANY);
-  if (env.SIGNUP_CODE && str(data.signupCode) !== env.SIGNUP_CODE) {
-    throw new ApiError('サインアップコードが正しくありません');
+/** 組織の作成は、管理画面の Basic 認証を知っている人だけができる */
+async function createOrg({ db, data, ip, operator }: Ctx): Promise<ApiResult> {
+  if (!(await operator())) {
+    throw new ApiError('管理画面の認証が必要です。ページを開き直してください。', { code: 'basic_auth' });
   }
+  if (!(await hit(db, { key: `create:${ip}`, max: 10, windowSec: HOUR }))) throw new ApiError(TOO_MANY);
   const name = text(data.orgName, '組織名', 100);
   const master = await hashForStorage(passHash(data.masterPasswordHash));
   const orgId = crypto.randomUUID();
@@ -477,7 +481,7 @@ async function selfRegister(c: Ctx): Promise<ApiResult> {
 
 // ---------- ヘルス（認証不要） ----------
 
-async function health({ db, env }: Ctx): Promise<ApiResult> {
+async function health({ db }: Ctx): Promise<ApiResult> {
   let tablesReady = false;
   try {
     await first(db, 'select org_code from organizations limit 1');
@@ -486,7 +490,7 @@ async function health({ db, env }: Ctx): Promise<ApiResult> {
   } catch (e) {
     console.error('health:', e);
   }
-  return ok('OK', { tablesReady, signupCodeRequired: Boolean(env.SIGNUP_CODE) });
+  return ok('OK', { tablesReady });
 }
 
 // ---------- helpers ----------

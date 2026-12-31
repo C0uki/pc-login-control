@@ -4,7 +4,7 @@
  */
 
 interface BaseResult { success: boolean; message: string; code?: string; }
-interface HealthResult extends BaseResult { tablesReady?: boolean; signupCodeRequired?: boolean; }
+interface HealthResult extends BaseResult { tablesReady?: boolean; }
 interface CreateOrgResult extends BaseResult { orgCode?: string; }
 interface LoginResult extends BaseResult { token?: string; isMaster?: boolean; orgCode?: string; orgName?: string; }
 interface OrgResult extends BaseResult { orgCode: string; orgName: string; registrationCode: string; autoLockMinutes: number; }
@@ -155,7 +155,7 @@ function submitCreate(): void {
   fail('');
   void busy('createBtn', async () => {
     const r = await api<CreateOrgResult>('createOrg', {
-      orgName: inp('orgName').value, masterPasswordHash: sha256(pw), signupCode: inp('signupCode').value,
+      orgName: inp('orgName').value, masterPasswordHash: sha256(pw),
     });
     $<HTMLFormElement>('createView').reset();
     try {
@@ -398,7 +398,6 @@ async function init(): Promise<void> {
   document.addEventListener('visibilitychange', poll);
 
   api<HealthResult>('health').then((h) => {
-    show('signupCodeRow', Boolean(h.signupCodeRequired));
     if (!h.tablesReady) setError('setupWarning', 'データベースの準備ができていません。システム提供者は「npm run migrate」を実行してください。');
   }, (e) => setError('setupWarning', errMsg(e)));
 

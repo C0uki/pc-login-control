@@ -34,12 +34,11 @@ npm run deploy
    ```
 
 2. `npm run migrate` と `npm run deploy` を実行する
-3. 管理コンソールの Basic 認証を設定する（未設定の間は誰も開けません）
+3. 管理コンソールの Basic 認証を設定する（未設定の間は誰も開けません。組織の作成にもこの認証が必要です）
 
    ```bash
    npx wrangler secret put BASIC_USER
    npx wrangler secret put BASIC_PASS
-   npx wrangler secret put SIGNUP_CODE   # 任意。組織を作成できる人を制限する
    ```
 
 4. `react-native/packages/core/src/config.ts` の `API_URL` を自分のドメインに変える

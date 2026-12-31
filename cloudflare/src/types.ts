@@ -4,8 +4,8 @@ export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
 export interface ApiResult {
   success: boolean;
   message: string;
-  /** 失敗の種類。unauthorized = ログインし直しが必要 */
-  code?: 'unauthorized';
+  /** 失敗の種類。unauthorized = ログインし直しが必要 / basic_auth = 管理画面の Basic 認証が必要 */
+  code?: 'unauthorized' | 'basic_auth';
   [key: string]: unknown;
 }
 

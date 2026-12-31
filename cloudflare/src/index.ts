@@ -2,7 +2,7 @@
 // Cloudflare Worker（エンドポイント: POST /api）
 //   /api 以外（管理画面などの静的ファイル）は Basic 認証を通ってから ASSETS が配信します。
 //   ただし、利用者が開く登録フォームとその部品だけは認証なしで配信します。
-//   /api も Basic 認証なし（アプリ側の認証を使う）。
+//   /api も Basic 認証なし（アプリ側の認証を使う）。例外は createOrg（組織の作成）で、Basic 認証が必要。
 // =====================================================
 
 import { handle, type Env } from './handlers';
@@ -19,6 +19,8 @@ const PUBLIC_PATHS = new Set([
   '/register', '/register.html', '/styles.css', '/console/register.js', '/console/sha256.js',
 ]);
 
+const CHALLENGE = { 'WWW-Authenticate': 'Basic realm="pc-login-control", charset="UTF-8"' };
+
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
 
 // 管理画面の Basic 認証。ID・パスワードは Workers のシークレット
@@ -31,15 +33,18 @@ async function authorized(req: Request, env: Env): Promise<boolean> {
   return same(given, `${env.BASIC_USER}:${env.BASIC_PASS}`);
 }
 
+// ブラウザは他サイトからの送信にも Basic 認証を付けることがあるため、送信元も確かめる
+async function isOperator(req: Request, env: Env): Promise<boolean> {
+  const site = req.headers.get('Sec-Fetch-Site');
+  return (site === null || site === 'same-origin') && authorized(req, env);
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(req.url);
     if (pathname !== '/api') {
       if (!PUBLIC_PATHS.has(pathname) && !(await authorized(req, env))) {
-        return new Response('Unauthorized', {
-          status: 401,
-          headers: { 'WWW-Authenticate': 'Basic realm="pc-login-control", charset="UTF-8"' },
-        });
+        return new Response('Unauthorized', { status: 401, headers: CHALLENGE });
       }
       return env.ASSETS.fetch(req); // 一致する静的ファイルがなければ ASSETS が 404 を返す
     }
@@ -55,7 +60,11 @@ export default {
       return json({ success: false, message: 'リクエストの形式が正しくありません' }, 400);
     }
     try {
-      return json(await handle(body as RequestData, env, req.headers.get('CF-Connecting-IP') ?? 'unknown'));
+      const ip = req.headers.get('CF-Connecting-IP') ?? 'unknown';
+      const result = await handle(body as RequestData, env, ip, () => isOperator(req, env));
+      // 401 を返すと、ブラウザが管理画面で入力済みの認証を付けて送り直す
+      if (result.code === 'basic_auth') return Response.json(result, { status: 401, headers: { ...CORS, ...CHALLENGE } });
+      return json(result);
     } catch (err) {
       console.error(err); // 詳細は Workers のログだけに残す
       return json({ success: false, message: 'サーバーエラーが発生しました。時間をおいてもう一度お試しください。' });
