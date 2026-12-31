@@ -2,13 +2,20 @@
   "compilerOptions": {
     "target": "ES2019",
     "module": "ES2015",
-    "lib": ["ES2019", "DOM"],
+    "lib": [
+      "ES2019",
+      "DOM"
+    ],
     "strict": true,
     "skipLibCheck": true,
     "removeComments": false,
     "types": [],
     "noEmitOnError": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+    "rootDir": "console",
+    "outDir": "public/console"
   },
-  "include": ["console/**/*.ts"]
+  "include": [
+    "console/**/*.ts"
+  ]
 }
