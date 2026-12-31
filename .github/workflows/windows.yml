@@ -1,0 +1,58 @@
+name: Windows app
+
+on:
+  pull_request:
+    paths: ['windows/**', 'cloudflare/src/**', 'cloudflare/migrations/**', '.github/workflows/windows.yml']
+  push:
+    branches: [main]
+    paths: ['windows/**', '.github/workflows/windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            windows/target
+          key: windows-${{ hashFiles('windows/Cargo.lock') }}
+      - run: cargo clippy --locked -- -D warnings
+      - run: cargo test --locked --features test-build
+      - run: cargo build --locked --release --features test-build
+      - name: 実際に動かして、ロックが外れないか確認
+        env:
+          PCLC_API_URL: http://127.0.0.1:8787/api
+        run: |
+          Push-Location ../cloudflare
+          npm ci
+          npx wrangler d1 migrations apply DB --local
+          Set-Content smoke.vars "BASIC_USER=u`nBASIC_PASS=p"
+          $server = Start-Process node -PassThru -NoNewWindow -ArgumentList 'node_modules/wrangler/bin/wrangler.js', 'dev', '--local', '--port', '8787', '--env-file', 'smoke.vars'
+          Pop-Location
+          foreach ($i in 1..60) { try { Invoke-RestMethod $env:PCLC_API_URL | Out-Null; break } catch { Start-Sleep 1 } }
+          try { ./test/smoke.ps1 "$PWD/target/release/pc-login-control.exe" } finally { taskkill /T /F /PID $server.Id | Out-Null }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-screenshots
+          path: windows/smoke-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCLoginControl-test
+          path: windows/target/release/pc-login-control.exe

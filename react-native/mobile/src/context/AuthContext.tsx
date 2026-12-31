@@ -94,7 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(
     async (userId: string, password: string, totp: string) => {
       if (!org) throw new Error('組織コードを入力してください。');
-      const r = await login('mobile', org.code, userId, password, totp);
+      const r = await login(org.code, userId, password, totp);
       if (r.code === 'totp_required') throw new TotpRequired(r.message);
       if (!r.success || !r.token) throw new Error(r.message);
       const s: Session = {

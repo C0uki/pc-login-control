@@ -10,15 +10,6 @@ export interface Org {
   name: string;
 }
 
-/** PC を利用中のユーザー。token は利用終了の記録に使う */
-export interface PcUser {
-  userId: string;
-  userName: string;
-  token: string;
-  /** 0 = 自動ロックしない */
-  autoLockMinutes: number;
-}
-
 export interface BaseResult {
   success: boolean;
   message: string;
@@ -38,22 +29,6 @@ export interface LoginResult extends BaseResult {
   isMaster?: boolean;
   /** 組織の管理者、または管理者に指定されたユーザー */
   isAdmin?: boolean;
-  autoLockMinutes?: number;
-}
-
-export interface RequestApprovalResult extends BaseResult {
-  requestId?: string;
-  userName?: string;
-  /** PC とスマホで見比べる2桁の番号 */
-  matchCode?: string;
-}
-
-export interface CheckApprovalResult extends BaseResult {
-  status?: ApprovalStatus;
-  token?: string;
-  userId?: string;
-  userName?: string;
-  autoLockMinutes?: number;
 }
 
 export interface ApprovalRequest {

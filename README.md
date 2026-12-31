@@ -7,7 +7,7 @@ IDとパスワード、またはスマホでの承認でPCを使い始められ�
 |---|---|---|
 | 管理コンソール | 承認、ユーザー、利用ログ、設定（ブラウザ） | [`cloudflare/`](cloudflare/) |
 | API / DB | Cloudflare Workers + D1 | [`cloudflare/`](cloudflare/) |
-| PCアプリ | Windows用のロック画面 | [`react-native/pc-windows/`](react-native/pc-windows/) |
+| PCアプリ | Windows用のロック画面 | [`windows/`](windows/)（Rust） |
 | スマホアプリ | PCのログインを承認（iOS / Android） | [`react-native/mobile/`](react-native/mobile/) |
 
 `electron/` と `gas/` は旧版です。参照用に残しています。

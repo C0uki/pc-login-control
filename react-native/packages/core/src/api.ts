@@ -3,16 +3,14 @@
 //   組織は組織コード（XXXX-XXXX）、ログイン後はトークンで指定する。
 // =====================================================
 
-import { API_URL, REQUEST_TIMEOUT_MS, ONLINE_CHECK_URL } from './config';
+import { API_URL, REQUEST_TIMEOUT_MS } from './config';
 import { hashPassword } from './crypto';
 import type {
   BaseResult,
-  CheckApprovalResult,
   GetLogsResult,
   ListRequestsResult,
   LoginResult,
   OrgInfoResult,
-  RequestApprovalResult,
 } from './types';
 
 async function postToApi<T extends BaseResult>(
@@ -52,9 +50,8 @@ export function getOrgInfo(orgCode: string): Promise<OrgInfoResult> {
 
 // ------- 認証 -------
 
-/** ID + 平文パスワードでログイン。利用ログに残るのは client が 'pc' のときだけ */
+/** ID + 平文パスワードでログイン */
 export function login(
-  client: 'pc' | 'mobile',
   orgCode: string,
   userId: string,
   password: string,
@@ -62,7 +59,7 @@ export function login(
 ): Promise<LoginResult> {
   return postToApi<LoginResult>({
     action: 'login',
-    client,
+    client: 'mobile',
     orgId: orgCode,
     userId,
     passwordHash: hashPassword(password),
@@ -70,42 +67,12 @@ export function login(
   });
 }
 
-/** ログアウト（PC の場合は利用終了として記録される） */
+/** ログアウト */
 export function logout(token: string): Promise<BaseResult> {
   return postToApi<BaseResult>({ action: 'logout', token });
 }
 
-/** 管理者パスワードの確認。端末の設定変更を許可するときに使う（利用ログには残らない） */
-export async function verifyAdmin(orgCode: string, password: string): Promise<BaseResult> {
-  const r = await login('mobile', orgCode, 'MASTER', password);
-  if (r.token) logout(r.token).catch(() => {});
-  return r;
-}
-
-// ------- スマホ承認（PC 側） -------
-
-export function requestApproval(
-  orgCode: string,
-  userId: string,
-  deviceName: string,
-): Promise<RequestApprovalResult> {
-  return postToApi<RequestApprovalResult>({
-    action: 'requestApproval',
-    orgId: orgCode,
-    userId,
-    deviceName,
-  });
-}
-
-export function checkApproval(orgCode: string, requestId: string): Promise<CheckApprovalResult> {
-  return postToApi<CheckApprovalResult>({ action: 'checkApproval', orgId: orgCode, requestId });
-}
-
-export function cancelApproval(orgCode: string, requestId: string): Promise<BaseResult> {
-  return postToApi<BaseResult>({ action: 'cancelApproval', orgId: orgCode, requestId });
-}
-
-// ------- スマホ承認（スマホ側） -------
+// ------- スマホ承認 -------
 
 export function listRequests(token: string): Promise<ListRequestsResult> {
   return postToApi<ListRequestsResult>({ action: 'listRequests', token });
@@ -123,20 +90,4 @@ export function respondRequest(
 
 export function getLogs(token: string, limit = 50): Promise<GetLogsResult> {
   return postToApi<GetLogsResult>({ action: 'getLogs', token, limit });
-}
-
-// ------- オンライン判定 -------
-
-/** インターネット接続の簡易チェック */
-export async function checkOnline(): Promise<boolean> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5_000);
-  try {
-    await fetch(ONLINE_CHECK_URL, { method: 'GET', signal: controller.signal });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
 }
