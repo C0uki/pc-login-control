@@ -35,8 +35,8 @@
             fail('ユーザーIDを入力してください。');
             return;
         }
-        if (!val('pw')) {
-            fail('パスワードを入力してください。');
+        if (val('pw').length < 8) {
+            fail('パスワードは8文字以上にしてください。');
             return;
         }
         if (val('pw') !== val('pw2')) {

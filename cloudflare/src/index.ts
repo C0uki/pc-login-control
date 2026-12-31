@@ -2,10 +2,10 @@
 // Cloudflare Worker（エンドポイント: POST /api）
 //   /api 以外（管理画面などの静的ファイル）は Basic 認証を通ってから ASSETS が配信します。
 //   ただし、利用者が開く登録フォームとその部品だけは認証なしで配信します。
-//   /api も Basic 認証なし（アプリ側の認証を使う）。例外は createOrg（組織の作成）で、Basic 認証が必要。
+//   /api も Basic 認証なし（アプリ側の認証を使う）。例外は組織の作成と運営者用の一覧で、Basic 認証が必要。
 // =====================================================
 
-import { handle, type Env } from './handlers';
+import { cleanup, handle, type Env } from './handlers';
 import type { RequestData } from './types';
 import { same } from './security';
 
@@ -16,8 +16,22 @@ const CORS = {
 };
 
 const PUBLIC_PATHS = new Set([
-  '/register', '/register.html', '/styles.css', '/console/register.js', '/console/sha256.js',
+  '/register', '/register.html', '/password', '/password.html', '/styles.css',
+  '/console/register.js', '/console/password.js', '/console/sha256.js',
 ]);
+// CONSOLE_PUBLIC=1 のときだけ、Basic 認証なしで開けるようにする
+const CONSOLE_PATHS = new Set(['/', '/index.html', '/console/app.js', '/console/csv.js']);
+
+const isPublic = (path: string, env: Env) =>
+  PUBLIC_PATHS.has(path) || (env.CONSOLE_PUBLIC === '1' && CONSOLE_PATHS.has(path));
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy':
+    "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000',
+};
 
 const CHALLENGE = { 'WWW-Authenticate': 'Basic realm="pc-login-control", charset="UTF-8"' };
 
@@ -43,10 +57,13 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(req.url);
     if (pathname !== '/api') {
-      if (!PUBLIC_PATHS.has(pathname) && !(await authorized(req, env))) {
+      if (!isPublic(pathname, env) && !(await authorized(req, env))) {
         return new Response('Unauthorized', { status: 401, headers: CHALLENGE });
       }
-      return env.ASSETS.fetch(req); // 一致する静的ファイルがなければ ASSETS が 404 を返す
+      const asset = await env.ASSETS.fetch(req); // 一致する静的ファイルがなければ ASSETS が 404 を返す
+      const res = new Response(asset.body, asset);
+      for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.headers.set(k, v);
+      return res;
     }
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     if (req.method === 'GET') {
@@ -69,5 +86,9 @@ export default {
       console.error(err); // 詳細は Workers のログだけに残す
       return json({ success: false, message: 'サーバーエラーが発生しました。時間をおいてもう一度お試しください。' });
     }
+  },
+
+  async scheduled(_event: ScheduledController, env: Env): Promise<void> {
+    await cleanup(env.DB);
   },
 };

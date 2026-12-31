@@ -36,6 +36,8 @@ export interface LoginResult extends BaseResult {
   userId?: string;
   userName?: string;
   isMaster?: boolean;
+  /** 組織の管理者、または管理者に指定されたユーザー */
+  isAdmin?: boolean;
   autoLockMinutes?: number;
 }
 

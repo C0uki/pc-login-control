@@ -33,11 +33,32 @@
         <p class="hint">次回からは入力不要です。以前の36文字の組織IDも使えます。</p>
       </div>
       <div class="field">
-        <label for="loginPw">管理者パスワード</label>
+        <label for="loginUser">ユーザーID（組織の管理者は空欄）</label>
+        <input id="loginUser" type="text" maxlength="64" autocomplete="username" autocapitalize="none" spellcheck="false" />
+      </div>
+      <div class="field">
+        <label for="loginPw">パスワード</label>
         <input id="loginPw" type="password" autocomplete="current-password" />
       </div>
       <button id="loginBtn" class="primary-btn wide">ログイン</button>
+      <p class="switch"><button type="button" id="showRecover" class="link-btn">管理者パスワードを忘れた</button></p>
       <p class="switch">はじめて使う方は <button type="button" id="showCreate" class="link-btn">組織を作成</button></p>
+    </form>
+
+    <form id="recoverView" class="card hidden">
+      <h1>管理者パスワードの再設定</h1>
+      <p class="hint">組織の作成時に控えた復旧コードを使います。ユーザーのパスワードは、管理者が「ユーザー」画面で再設定できます。</p>
+      <p id="recoverError" class="msg error hidden" role="alert"></p>
+      <div class="field"><label for="recOrg">組織コード</label>
+        <input id="recOrg" type="text" placeholder="例: K7QM-4XPD" autocapitalize="characters" spellcheck="false" /></div>
+      <div class="field"><label for="recCode">復旧コード</label>
+        <input id="recCode" type="text" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" /></div>
+      <div class="field"><label for="recPw">新しい管理者パスワード（8文字以上）</label>
+        <input id="recPw" type="password" autocomplete="new-password" /></div>
+      <div class="field"><label for="recPw2">新しい管理者パスワード（確認）</label>
+        <input id="recPw2" type="password" autocomplete="new-password" /></div>
+      <button id="recoverBtn" class="primary-btn wide">再設定してログイン</button>
+      <p class="switch"><button type="button" id="recoverBack" class="link-btn">ログインに戻る</button></p>
     </form>
 
     <form id="createView" class="card hidden">
@@ -51,7 +72,7 @@
       <div class="field">
         <label for="createPw">管理者パスワード（8文字以上）</label>
         <input id="createPw" type="password" autocomplete="new-password" />
-        <p class="hint">忘れると再設定できません。必ず控えてください。</p>
+        <p class="hint">作成後に表示される復旧コードと一緒に、必ず控えてください。</p>
       </div>
       <div class="field">
         <label for="createPw2">管理者パスワード（確認）</label>
@@ -67,7 +88,7 @@
     <nav class="tabs" aria-label="メニュー">
       <button class="tab" data-tab="home">ホーム<span id="pendingBadge" class="count hidden"></span></button>
       <button class="tab" data-tab="users">ユーザー</button>
-      <button class="tab" data-tab="logs">利用ログ</button>
+      <button class="tab" data-tab="logs">ログ</button>
       <button class="tab" data-tab="settings">設定</button>
     </nav>
 
@@ -97,7 +118,12 @@
 
       <section id="tab-users" class="hidden">
         <div class="card">
-          <div class="card-head"><h2>ユーザー</h2><button id="openAdd" class="primary-btn">ユーザーを登録</button></div>
+          <div class="card-head"><h2>ユーザー <span id="userCount" class="sub"></span></h2><button id="openAdd" class="primary-btn">ユーザーを登録</button></div>
+          <div class="toolbar">
+            <input id="userSearch" type="search" placeholder="IDか名前で探す" aria-label="IDか名前で探す" />
+            <button id="openImport" class="ghost-btn">CSVで取り込む</button>
+            <button id="exportUsers" class="ghost-btn">CSVで保存</button>
+          </div>
           <ul id="userList" class="list"></ul>
         </div>
         <p class="hint center">本人に登録してもらう場合は <button id="gotoForm" class="link-btn">登録フォームの設定</button></p>
@@ -105,9 +131,14 @@
 
       <section id="tab-logs" class="hidden">
         <div class="card">
-          <div class="card-head"><h2>利用ログ</h2><button id="refreshLogs" class="ghost-btn">更新</button></div>
-          <p class="hint">PCの利用開始と終了を、新しい順に最大200件表示します。</p>
+          <div class="card-head"><h2>ログ</h2><button id="exportLogs" class="ghost-btn">CSVで保存</button></div>
+          <form id="logFilter" class="toolbar">
+            <select id="logKind" aria-label="ログの種類"><option value="getLogs">PCの利用</option><option value="getAudit">管理操作</option></select>
+            <input id="logFrom" type="date" aria-label="開始日" /><span class="sub">〜</span><input id="logTo" type="date" aria-label="終了日" />
+            <button class="ghost-btn">表示</button>
+          </form>
           <ul id="logList" class="list"></ul>
+          <button id="nextLogs" class="ghost-btn wide hidden">さらに表示</button>
         </div>
       </section>
 
@@ -146,6 +177,43 @@
             <div class="copy-box"><code id="formUrl"></code><button type="button" id="copyFormUrl" class="ghost-btn">コピー</button></div>
           </div>
         </form>
+        <div class="card">
+          <h2>利用者のパスワード変更</h2>
+          <p class="hint">利用者が自分でパスワードを変えられるページです。このURLを伝えてください。</p>
+          <div class="copy-box"><code id="pwUrl"></code><button type="button" id="copyPwUrl" class="ghost-btn">コピー</button></div>
+        </div>
+        <div id="masterSettings">
+          <form id="retentionForm" class="card">
+            <h2>ログの保存期間</h2>
+            <p class="hint">期間を過ぎた利用ログと操作履歴は、1日1回、自動で削除します。削除したログは元に戻せません。</p>
+            <div class="field"><label for="retention">保存する期間</label>
+              <div class="row">
+                <select id="retention"><option value="0">無期限</option><option value="90">90日</option><option value="180">180日</option>
+                  <option value="365">1年</option><option value="1095">3年</option><option value="1825">5年</option></select>
+                <button class="primary-btn">保存</button>
+              </div></div>
+          </form>
+          <form id="masterPwForm" class="card">
+            <h2>管理者パスワード</h2>
+            <div class="field"><label for="mOld">今の管理者パスワード</label><input id="mOld" type="password" autocomplete="current-password" /></div>
+            <div class="field"><label for="mNew">新しい管理者パスワード（8文字以上）</label><input id="mNew" type="password" autocomplete="new-password" /></div>
+            <div class="field"><label for="mNew2">新しい管理者パスワード（確認）</label><input id="mNew2" type="password" autocomplete="new-password" /></div>
+            <button class="primary-btn wide">変更する</button>
+          </form>
+          <form id="recoveryForm" class="card">
+            <div class="card-head"><h2>復旧コード</h2><span id="recoveryState" class="pill"></span></div>
+            <p class="hint">管理者パスワードを忘れたときに使います。新しく発行すると、前のコードは使えなくなります。</p>
+            <div class="field"><label for="recoveryPw">管理者パスワード</label>
+              <div class="row"><input id="recoveryPw" type="password" autocomplete="current-password" /><button class="primary-btn">発行</button></div></div>
+          </form>
+          <form id="deleteOrgForm" class="card">
+            <h2>組織の削除</h2>
+            <p class="hint">ユーザー、ログ、設定をすべて削除します。PCとスマホにもログインできなくなり、元に戻せません。</p>
+            <div class="field"><label for="delName">確認のため、組織名を入力</label><input id="delName" type="text" autocomplete="off" /></div>
+            <div class="field"><label for="delPw">管理者パスワード</label><input id="delPw" type="password" autocomplete="current-password" /></div>
+            <button class="danger-btn wide">組織を削除する</button>
+          </form>
+        </div>
       </section>
     </main>
   </div>
@@ -162,6 +230,7 @@
         <input id="uPw" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
         <p id="uPwHint" class="hint"></p>
       </div>
+      <label id="uAdminRow" class="check"><input id="uAdmin" type="checkbox" /> 管理者にする（ユーザー管理、承認、設定ができます）</label>
       <div class="dialog-actions">
         <button type="button" id="userCancel" class="ghost-btn">キャンセル</button>
         <button id="userSave" class="primary-btn"></button>
@@ -169,7 +238,44 @@
     </form>
   </dialog>
 
+  <!-- CSV 取り込み -->
+  <dialog id="importDialog" aria-labelledby="importTitle">
+    <h2 id="importTitle">CSVでユーザーを取り込む</h2>
+    <div id="importPick">
+      <p class="hint">1行目は見出しです。「ユーザーID」は必須で、「名前」と「パスワード」は省略できます。パスワードが空欄の人には、自動で作ります。</p>
+      <button type="button" id="importTemplate" class="link-btn">ひな形を保存</button>
+      <div class="field"><label for="importFile">CSVファイル（1000人まで）</label><input id="importFile" type="file" accept=".csv,.txt,text/csv" /></div>
+    </div>
+    <p id="importError" class="msg error hidden" role="alert"></p>
+    <div id="importPreview" class="hidden">
+      <p id="importSummary" class="strong"></p>
+      <ul id="importIssues" class="issues"></ul>
+    </div>
+    <div id="importRun" class="hidden" role="status">
+      <progress id="importProgress"></progress>
+      <p id="importStatus"></p>
+    </div>
+    <div id="importDone" class="hidden">
+      <p class="msg ok">パスワードはこの画面を閉じると二度と表示できません。一覧を保存して、本人に渡してください。</p>
+      <button type="button" id="importSave" class="primary-btn wide">IDとパスワードの一覧を保存</button>
+      <p class="switch"><button type="button" id="importCopy" class="link-btn">保存できないときは、一覧をコピー</button></p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="importClose" class="ghost-btn">閉じる</button>
+      <button type="button" id="importStart" class="primary-btn hidden">取り込む</button>
+    </div>
+  </dialog>
+
+  <!-- 復旧コード -->
+  <dialog id="recoveryDialog" aria-labelledby="recoveryTitle">
+    <h2 id="recoveryTitle">復旧コードを控えてください</h2>
+    <p class="hint">管理者パスワードを忘れたときに必要です。このコードは今しか表示されません。パスワードとは別の場所に保管してください。</p>
+    <div class="copy-box"><code id="recoveryCode"></code><button type="button" id="copyRecovery" class="ghost-btn">コピー</button></div>
+    <div class="dialog-actions"><button type="button" id="recoveryOk" class="primary-btn">控えました</button></div>
+  </dialog>
+
   <script src="console/sha256.js"></script>
+  <script src="console/csv.js"></script>
   <script src="console/app.js"></script>
 </body>
 </html>

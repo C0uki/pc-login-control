@@ -2,6 +2,8 @@
   "name": "pc-login-control",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-03",
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["17 18 * * *"] }, // 毎日 3:17（日本時間）に期限切れのデータを片付ける
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

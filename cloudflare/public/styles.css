@@ -201,6 +201,16 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .match { text-align: center; background: var(--code-bg); border-radius: var(--radius-sm); padding: 8px 14px; }
 .match strong { display: block; font-size: 2rem; line-height: 1.15; font-variant-numeric: tabular-nums; }
 
+/* ---- 絞り込み・取り込み ---- */
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
+.toolbar input, .toolbar select { flex: 1 1 130px; width: auto; min-width: 0; padding: 9px 14px; }
+.check { display: flex; gap: 10px; align-items: center; margin-top: 18px; font-size: 0.92rem; }
+.check input { width: auto; }
+.issues { list-style: none; max-height: 180px; overflow-y: auto; margin-top: 8px; font-size: 0.88rem; color: var(--sub); }
+progress { width: 100%; margin-top: 18px; accent-color: var(--primary); }
+#importPreview { margin-top: 18px; }
+#recoveryCode { font-size: 1.05rem; font-weight: 600; }
+
 /* ---- はじめての案内 ---- */
 .steps { list-style: none; counter-reset: step; }
 .steps li { counter-increment: step; display: flex; gap: 14px; margin-top: 20px; }

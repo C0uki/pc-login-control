@@ -19,7 +19,7 @@ import { getOrgInfo, login, logout, type Org } from '@pclc/core';
 export interface Session {
   userId: string;
   userName: string;
-  isMaster: boolean;
+  isAdmin?: boolean;
   token: string;
 }
 
@@ -96,7 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const s: Session = {
         userId: r.userId ?? userId,
         userName: r.userName ?? '',
-        isMaster: r.isMaster ?? false,
+        isAdmin: r.isAdmin ?? r.isMaster ?? false,
         token: r.token,
       };
       await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(s));

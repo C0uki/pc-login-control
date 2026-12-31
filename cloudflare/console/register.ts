@@ -30,7 +30,7 @@
     if (btn.disabled) return;
     if (!val('code').trim()) { fail('登録コードを入力してください。'); return; }
     if (!val('userId').trim()) { fail('ユーザーIDを入力してください。'); return; }
-    if (!val('pw')) { fail('パスワードを入力してください。'); return; }
+    if (val('pw').length < 8) { fail('パスワードは8文字以上にしてください。'); return; }
     if (val('pw') !== val('pw2')) { fail('確認用のパスワードが一致しません。'); return; }
     fail('');
     btn.disabled = true;

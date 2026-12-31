@@ -6,7 +6,7 @@
 
 import type { ApiResult, ApprovalStatus, RequestData } from './types';
 import {
-  all, clearLimit, exceeded, first, hashForStorage, hit, isoAfter, randomToken, refund, run, sha256Hex,
+  all, clearLimit, exceeded, first, hashForStorage, hit, isoAfter, randomToken, refund, run, same, sha256Hex,
   verifyPassword, type Limit, type Row,
 } from './security';
 
@@ -15,6 +15,7 @@ export interface Env {
   ASSETS: Fetcher;
   BASIC_USER?: string; // 管理画面の Basic 認証（wrangler secret）
   BASIC_PASS?: string;
+  CONSOLE_PUBLIC?: string; // '1' = 管理コンソールを Basic 認証なしで公開する（組織の作成と運営者画面は対象外）
 }
 
 type Kind = 'web' | 'mobile' | 'pc';
@@ -25,6 +26,8 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const SESSION_TTL_SEC: Record<Kind, number> = { web: 12 * HOUR, mobile: 90 * DAY, pc: 30 * DAY };
 const MAX_AUTO_LOCK_MINUTES = 240;
+const MIN_RETENTION_DAYS = 30;
+const MAX_RETENTION_DAYS = 3650;
 const TOO_MANY = '試行回数が多すぎます。しばらく待ってからもう一度お試しください。';
 
 // 利用者にそのまま見せてよい失敗
@@ -36,7 +39,8 @@ const ACTIONS: Record<string, (c: Ctx) => Promise<ApiResult>> = {
   health, createOrg, orgInfo, login, logout,
   requestApproval, checkApproval, cancelApproval, listRequests, respondRequest,
   getLogs, listUsers, register, updateUser, deleteUser,
-  getOrg: getOrgSettings, setRegistrationCode, setAutoLock, selfRegister,
+  getOrg: getOrgSettings, setRegistrationCode, setAutoLock, setLogRetention, selfRegister,
+  changePassword, issueRecoveryCode, resetMaster, deleteOrg, getAudit, listOrgs,
 };
 
 interface Ctx {
@@ -82,7 +86,15 @@ function newUserId(v: unknown): string {
 // ---------- 組織 ----------
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const newOrgCode = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => CODE_CHARS[b & 31]).join('');
+const randomCode = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => CODE_CHARS[b & 31]).join('');
+const newOrgCode = () => randomCode(8);
+const normalizeCode = (v: unknown) => str(v).normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+/** 復旧コード（32^20 通り）。DB には SHA-256 だけを保存する */
+async function newRecoveryCode() {
+  const raw = randomCode(20);
+  return { code: raw.match(/.{4}/g)!.join('-'), hash: await sha256Hex(raw) };
+}
 const formatCode = (c: string) => `${c.slice(0, 4)}-${c.slice(4)}`;
 
 /** 組織コードまたは組織IDから組織を引く。存在しないコードの総当たりは IP ごとに制限する */
@@ -97,7 +109,7 @@ async function findOrg({ db, data, ip }: Ctx): Promise<Row> {
     ? await first(db, 'select * from organizations where org_id = ?', id.toLowerCase())
     : await first(
         db, 'select * from organizations where org_code = ?',
-        id.normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g, ''),
+        normalizeCode(id),
       );
   if (!org) {
     await hit(db, limit);
@@ -106,21 +118,44 @@ async function findOrg({ db, data, ip }: Ctx): Promise<Row> {
   return org;
 }
 
-/** 組織の作成は、管理画面の Basic 認証を知っている人だけができる */
-async function createOrg({ db, data, ip, operator }: Ctx): Promise<ApiResult> {
+async function requireOperator({ operator }: Ctx): Promise<void> {
   if (!(await operator())) {
     throw new ApiError('管理画面の認証が必要です。ページを開き直してください。', { code: 'basic_auth' });
   }
+}
+
+/** 運営者用: 全組織の概要。利用者の個人情報は返さない */
+async function listOrgs(c: Ctx): Promise<ApiResult> {
+  await requireOperator(c);
+  const rows = await all(
+    c.db,
+    `select o.name, o.org_code, o.created_at,
+            (select count(*) from users u where u.org_id = o.org_id) as users,
+            (select max(l.created_at) from logs l where l.org_id = o.org_id) as last_used
+       from organizations o order by o.created_at desc limit 1000`,
+  );
+  return ok('OK', {
+    orgs: rows.map((r) => ({
+      orgName: r.name, orgCode: formatCode(r.org_code), createdAt: r.created_at, users: r.users, lastUsedAt: r.last_used,
+    })),
+  });
+}
+
+/** 組織の作成は、管理画面の Basic 認証を知っている人だけができる */
+async function createOrg(c: Ctx): Promise<ApiResult> {
+  const { db, data, ip } = c;
+  await requireOperator(c);
   if (!(await hit(db, { key: `create:${ip}`, max: 10, windowSec: HOUR }))) throw new ApiError(TOO_MANY);
   const name = text(data.orgName, '組織名', 100);
   const master = await hashForStorage(passHash(data.masterPasswordHash));
   const orgId = crypto.randomUUID();
   const code = newOrgCode(); // 32^8 通り。万一重複した場合は一意制約でエラーになり、再実行で解決する
+  const recovery = await newRecoveryCode();
   await run(
-    db, 'insert into organizations (org_id, name, master_pass_hash, org_code) values (?, ?, ?, ?)',
-    orgId, name, master, code,
+    db, 'insert into organizations (org_id, name, master_pass_hash, org_code, recovery_hash) values (?, ?, ?, ?, ?)',
+    orgId, name, master, code, recovery.hash,
   );
-  return ok('組織を作成しました', { orgId, orgCode: formatCode(code), orgName: name });
+  return ok('組織を作成しました', { orgId, orgCode: formatCode(code), orgName: name, recoveryCode: recovery.code });
 }
 
 /** 端末の初期設定・登録フォームで組織名を確認する（認証不要） */
@@ -131,10 +166,15 @@ async function orgInfo(c: Ctx): Promise<ApiResult> {
 
 // ---------- 認証 ----------
 
-interface Auth { org: Row; userId: string; userName: string; isMaster: boolean; }
+/** isMaster = 組織の管理者パスワードの持ち主。isAdmin = それに加えて、管理者に指定されたユーザー */
+interface Auth { org: Row; userId: string; userName: string; isMaster: boolean; isAdmin: boolean; }
 
 const unauthorized = () =>
   new ApiError('ログインの有効期限が切れました。もう一度ログインしてください。', { code: 'unauthorized' });
+
+const masterAuth = (org: Row): Auth => ({ org, userId: 'MASTER', userName: '管理者', isMaster: true, isAdmin: true });
+const userAuth = (org: Row, u: Row): Auth =>
+  ({ org, userId: u.user_id, userName: u.user_name, isMaster: false, isAdmin: u.role === 'admin' });
 
 /** トークン（なければ ID + パスワード）で認証する */
 async function authenticate(c: Ctx): Promise<Auth> {
@@ -148,7 +188,11 @@ async function authenticate(c: Ctx): Promise<Auth> {
   );
   const org = s && (await first(db, 'select * from organizations where org_id = ?', s.org_id));
   if (!s || !org) throw unauthorized();
-  return { org, userId: s.user_id, userName: s.user_name, isMaster: s.user_id === 'MASTER' };
+  if (s.user_id === 'MASTER') return masterAuth(org);
+  // 権限の変更や削除をすぐ反映するため、毎回ユーザーを確認する
+  const u = await first(db, 'select * from users where org_id = ? and user_id = ?', s.org_id, s.user_id);
+  if (!u) throw unauthorized();
+  return userAuth(org, u);
 }
 
 async function authenticatePassword(c: Ctx): Promise<Auth> {
@@ -182,7 +226,7 @@ async function checkPassword(db: D1Database, org: Row, userId: string, hash: str
           await hashForStorage(hash), org.org_id, userId, u.hashed_password,
         );
       }
-      return { org, userId, userName: u.user_name, isMaster: false };
+      return userAuth(org, u);
     }
   }
   // 管理者パスワードは、どの ID 欄の入力でも管理者として扱う（従来どおり）
@@ -194,14 +238,34 @@ async function checkPassword(db: D1Database, org: Row, userId: string, hash: str
       await hashForStorage(hash), org.org_id, org.master_pass_hash,
     );
   }
-  return { org, userId: 'MASTER', userName: '管理者', isMaster: true };
+  return masterAuth(org);
+}
+
+async function requireAdmin(c: Ctx): Promise<Auth> {
+  const auth = await authenticate(c);
+  if (!auth.isAdmin) throw new ApiError('管理者権限が必要です');
+  return auth;
 }
 
 async function requireMaster(c: Ctx): Promise<Auth> {
   const auth = await authenticate(c);
-  if (!auth.isMaster) throw new ApiError('管理者権限が必要です');
+  if (!auth.isMaster) throw new ApiError('この操作は、組織の管理者パスワードでログインした場合だけできます');
   return auth;
 }
+
+/** 重要な操作の前に、ログイン中でも管理者パスワードをもう一度確かめる */
+async function confirmMaster(c: Ctx): Promise<Auth> {
+  const auth = await authenticatePassword(c);
+  if (!auth.isMaster) throw new ApiError('管理者パスワードが正しくありません');
+  return auth;
+}
+
+/** 管理操作の履歴を残す */
+const audit = (db: D1Database, a: Pick<Auth, 'org' | 'userId' | 'userName'>, action: string, target = '') =>
+  run(
+    db, 'insert into audit_logs (org_id, actor_id, actor_name, action, target) values (?, ?, ?, ?, ?)',
+    a.org.org_id, a.userId, a.userName, action, target,
+  );
 
 /** セッションを作る。既に同じトークンがあれば何もせず false */
 async function createSession(db: D1Database, token: string, orgId: string, userId: string, userName: string, kind: Kind) {
@@ -218,7 +282,9 @@ async function createSession(db: D1Database, token: string, orgId: string, userI
 async function login(c: Ctx): Promise<ApiResult> {
   const { db, data } = c;
   const kind: Kind = data.client === 'web' || data.client === 'mobile' ? data.client : 'pc';
-  const { org, userId, userName, isMaster } = await authenticatePassword(c);
+  const auth = await authenticatePassword(c);
+  const { org, userId, userName, isMaster, isAdmin } = auth;
+  if (kind === 'web' && !isAdmin) throw new ApiError('このユーザーには管理者権限がありません');
 
   const now = isoAfter(0);
   await db.batch([
@@ -228,9 +294,10 @@ async function login(c: Ctx): Promise<ApiResult> {
   const token = randomToken();
   await createSession(db, token, org.org_id, userId, userName, kind);
   if (kind === 'pc') await recordLog(db, org.org_id, userId, userName, 'login');
+  if (kind === 'web') await audit(db, auth, 'web_login');
 
   return ok('ログインしました', {
-    token, userId, userName, isMaster,
+    token, userId, userName, isMaster, isAdmin,
     orgId: org.org_id, orgCode: formatCode(org.org_code), orgName: org.name,
     autoLockMinutes: org.auto_lock_minutes,
   });
@@ -318,13 +385,13 @@ async function cancelApproval(c: Ctx): Promise<ApiResult> {
 }
 
 async function listRequests(c: Ctx): Promise<ApiResult> {
-  const { org, userId, isMaster } = await authenticate(c);
+  const { org, userId, isAdmin } = await authenticate(c);
   const rows = await all(
     c.db,
     `select * from approval_requests
       where org_id = ?1 and status = 'pending' and created_at >= ?2 and (?3 or user_id = ?4)
       order by created_at desc`,
-    org.org_id, isoAfter(-APPROVAL_TTL_SEC * 1000), isMaster ? 1 : 0, userId,
+    org.org_id, isoAfter(-APPROVAL_TTL_SEC * 1000), isAdmin ? 1 : 0, userId,
   );
   return ok('OK', {
     requests: rows.map((r) => ({
@@ -335,35 +402,71 @@ async function listRequests(c: Ctx): Promise<ApiResult> {
 }
 
 async function respondRequest(c: Ctx): Promise<ApiResult> {
-  const { org, userId, isMaster } = await authenticate(c);
+  const auth = await authenticate(c);
+  const { org, userId, isAdmin } = auth;
   const decision = str(c.data.decision);
   if (decision !== 'approve' && decision !== 'deny') throw new ApiError('decision は approve か deny を指定してください');
 
   const status = decision === 'approve' ? 'approved' : 'denied';
   // 権限・期限・未処理であることを1文で確認しながら更新する
-  const r = await run(
+  const r = await first(
     c.db,
     `update approval_requests set status = ?1, responded_at = ?2
-      where org_id = ?3 and request_id = ?4 and status = 'pending' and created_at >= ?5 and (?6 or user_id = ?7)`,
-    status, isoAfter(0), org.org_id, str(c.data.requestId), isoAfter(-APPROVAL_TTL_SEC * 1000), isMaster ? 1 : 0, userId,
+      where org_id = ?3 and request_id = ?4 and status = 'pending' and created_at >= ?5 and (?6 or user_id = ?7)
+      returning user_id`,
+    status, isoAfter(0), org.org_id, str(c.data.requestId), isoAfter(-APPROVAL_TTL_SEC * 1000), isAdmin ? 1 : 0, userId,
   );
-  if (!r.meta.changes) throw new ApiError('この依頼は処理済みか、期限切れです');
+  if (!r) throw new ApiError('この依頼は処理済みか、期限切れです');
+  await audit(c.db, auth, decision, r.user_id);
   return ok(decision === 'approve' ? '承認しました' : '拒否しました', { status });
 }
 
 // ---------- ログ ----------
 
+/** 期間（ISO 8601）と続きの位置（before = 最後に受け取った id）で絞り込む */
+function logRange(data: RequestData) {
+  const time = (v: unknown, label: string) => {
+    const t = str(v);
+    if (!t) return null;
+    const d = new Date(t);
+    if (isNaN(d.getTime())) throw new ApiError(`${label}の日付が正しくありません`);
+    return d.toISOString();
+  };
+  return {
+    limit: Math.min(Math.max(Math.trunc(Number(data.limit)) || 50, 1), 1000),
+    before: Math.trunc(Number(data.before)) || Number.MAX_SAFE_INTEGER,
+    from: time(data.from, '開始日') ?? '', to: time(data.to, '終了日') ?? '9999',
+  };
+}
+
 async function getLogs(c: Ctx): Promise<ApiResult> {
-  const { org, userId, isMaster } = await authenticate(c);
-  const limit = Math.min(Math.max(Math.trunc(Number(c.data.limit)) || 50, 1), 200);
+  const { org, userId, isAdmin } = await authenticate(c);
+  const { limit, before, from, to } = logRange(c.data);
   const rows = await all(
     c.db,
-    `select created_at, user_id, user_name, action from logs
-      where org_id = ?1 and (?2 or user_id = ?3) order by created_at desc, id desc limit ?4`,
-    org.org_id, isMaster ? 1 : 0, userId, limit,
+    `select id, created_at, user_id, user_name, action from logs
+      where org_id = ?1 and id < ?2 and created_at >= ?3 and created_at < ?4 and (?5 = '' or user_id = ?5)
+      order by id desc limit ?6`,
+    org.org_id, before, from, to, isAdmin ? str(c.data.filterUserId) : userId, limit,
   );
   return ok('OK', {
-    logs: rows.map((r) => ({ timestamp: r.created_at, userId: r.user_id, userName: r.user_name, action: r.action })),
+    logs: rows.map((r) => ({ id: r.id, timestamp: r.created_at, userId: r.user_id, userName: r.user_name, action: r.action })),
+  });
+}
+
+async function getAudit(c: Ctx): Promise<ApiResult> {
+  const { org } = await requireAdmin(c);
+  const { limit, before, from, to } = logRange(c.data);
+  const rows = await all(
+    c.db,
+    `select * from audit_logs
+      where org_id = ?1 and id < ?2 and created_at >= ?3 and created_at < ?4 order by id desc limit ?5`,
+    org.org_id, before, from, to, limit,
+  );
+  return ok('OK', {
+    logs: rows.map((r) => ({
+      id: r.id, timestamp: r.created_at, userId: r.actor_id, userName: r.actor_name, action: r.action, target: r.target,
+    })),
   });
 }
 
@@ -383,46 +486,65 @@ async function insertUser(db: D1Database, orgId: string, id: string, name: strin
 }
 
 async function listUsers(c: Ctx): Promise<ApiResult> {
-  const { org } = await requireMaster(c);
+  const { org } = await requireAdmin(c);
   const rows = await all(
-    c.db, 'select user_id, user_name, created_at from users where org_id = ? order by created_at asc', org.org_id,
+    c.db, 'select user_id, user_name, role, created_at from users where org_id = ? order by created_at asc, user_id asc',
+    org.org_id,
   );
-  return ok('OK', { users: rows.map((r) => ({ userId: r.user_id, userName: r.user_name, createdAt: r.created_at })) });
+  return ok('OK', {
+    users: rows.map((r) => ({ userId: r.user_id, userName: r.user_name, isAdmin: r.role === 'admin', createdAt: r.created_at })),
+  });
 }
 
 /** 新規登録のみ。既存のユーザーは updateUser で変更する */
 async function register(c: Ctx): Promise<ApiResult> {
-  const { org } = await requireMaster(c);
+  const auth = await requireAdmin(c);
   const id = newUserId(c.data.newUserId);
   const name = text(c.data.newUserName, '名前', 100, false);
-  if (!(await insertUser(c.db, org.org_id, id, name, passHash(c.data.newPasswordHash)))) {
-    throw new ApiError(`ユーザーID「${id}」は既に登録されています。変更する場合は、一覧の「編集」を使ってください。`);
+  if (!(await insertUser(c.db, auth.org.org_id, id, name, passHash(c.data.newPasswordHash)))) {
+    throw new ApiError(
+      `ユーザーID「${id}」は既に登録されています。変更する場合は、一覧の「編集」を使ってください。`, { code: 'duplicate' },
+    );
   }
+  await audit(c.db, auth, 'user_add', id);
   return ok('ユーザーを登録しました', { userId: id });
 }
 
-/** 名前の変更と、（指定したときだけ）パスワードの再設定 */
+const NOT_EDITABLE = 'ユーザーが見つからないか、変更する権限がありません（管理者の変更は、組織の管理者パスワードでログインした場合だけできます）';
+
+/** 名前の変更と、（指定したときだけ）パスワードの再設定・管理者の指定 */
 async function updateUser(c: Ctx): Promise<ApiResult> {
-  const { org } = await requireMaster(c);
+  const auth = await requireAdmin(c);
+  const { org, isMaster } = auth;
   const id = text(c.data.targetUserId, 'ユーザーID', 64);
   const name = text(c.data.newUserName, '名前', 100, false);
+  const role = typeof c.data.isAdmin === 'boolean' ? (c.data.isAdmin ? 'admin' : 'member') : null;
+  if (role && !isMaster) throw new ApiError(NOT_EDITABLE);
+  const before = await first(c.db, 'select role from users where org_id = ? and user_id = ?', org.org_id, id);
   const hash = c.data.newPasswordHash ? await hashForStorage(passHash(c.data.newPasswordHash)) : null;
   const r = await run(
     c.db,
-    `update users set user_name = ?, hashed_password = coalesce(?, hashed_password), updated_at = ?
-      where org_id = ? and user_id = ?`,
-    name, hash, isoAfter(0), org.org_id, id,
+    `update users set user_name = ?1, hashed_password = coalesce(?2, hashed_password), role = coalesce(?3, role), updated_at = ?4
+      where org_id = ?5 and user_id = ?6 and (?7 or role <> 'admin')`,
+    name, hash, role, isoAfter(0), org.org_id, id, isMaster ? 1 : 0,
   );
-  if (!r.meta.changes) throw new ApiError('ユーザーが見つかりません');
+  if (!r.meta.changes) throw new ApiError(NOT_EDITABLE);
   if (hash) await revokeSessions(c.db, org.org_id, id);
+  await audit(c.db, auth, hash ? 'user_password_reset' : 'user_edit', id);
+  if (role && before && role !== before.role) await audit(c.db, auth, role === 'admin' ? 'admin_grant' : 'admin_revoke', id);
   return ok('ユーザーを更新しました', { userId: id });
 }
 
 async function deleteUser(c: Ctx): Promise<ApiResult> {
-  const { org } = await requireMaster(c);
+  const auth = await requireAdmin(c);
+  const { org, isMaster } = auth;
   const id = text(c.data.targetUserId, 'ユーザーID', 64);
-  await run(c.db, 'delete from users where org_id = ? and user_id = ?', org.org_id, id);
+  const r = await run(
+    c.db, "delete from users where org_id = ?1 and user_id = ?2 and (?3 or role <> 'admin')", org.org_id, id, isMaster ? 1 : 0,
+  );
+  if (!r.meta.changes) throw new ApiError(NOT_EDITABLE);
   await revokeSessions(c.db, org.org_id, id);
+  await audit(c.db, auth, 'user_delete', id);
   return ok('ユーザーを削除しました', { userId: id });
 }
 
@@ -433,29 +555,105 @@ const revokeSessions = (db: D1Database, orgId: string, userId: string) =>
 // ---------- 組織の設定（管理者） ----------
 
 async function getOrgSettings(c: Ctx): Promise<ApiResult> {
-  const { org } = await requireMaster(c);
+  const { org, isMaster, userId, userName } = await requireAdmin(c);
   return ok('OK', {
     orgCode: formatCode(org.org_code), orgName: org.name,
     registrationCode: org.registration_code ?? '', autoLockMinutes: org.auto_lock_minutes,
+    logRetentionDays: org.log_retention_days, hasRecoveryCode: Boolean(org.recovery_hash),
+    isMaster, userId, userName,
   });
 }
 
 async function setRegistrationCode(c: Ctx): Promise<ApiResult> {
-  const { org } = await requireMaster(c);
+  const auth = await requireAdmin(c);
   const code = text(c.data.registrationCode, '登録コード', 64, false);
-  await run(c.db, 'update organizations set registration_code = ? where org_id = ?', code || null, org.org_id);
+  await run(c.db, 'update organizations set registration_code = ? where org_id = ?', code || null, auth.org.org_id);
+  await audit(c.db, auth, code ? 'form_open' : 'form_close');
   return ok(code ? '登録コードを保存しました' : '登録フォームを停止しました', { registrationCode: code });
 }
 
 async function setAutoLock(c: Ctx): Promise<ApiResult> {
-  const { org } = await requireMaster(c);
+  const auth = await requireAdmin(c);
   const m = c.data.autoLockMinutes;
   // 1分前に予告するため、オンにする場合は2分以上
   if (typeof m !== 'number' || !Number.isInteger(m) || (m !== 0 && m < 2) || m > MAX_AUTO_LOCK_MINUTES) {
     throw new ApiError(`自動ロックは 0（オフ）または 2〜${MAX_AUTO_LOCK_MINUTES} 分で指定してください`);
   }
-  await run(c.db, 'update organizations set auto_lock_minutes = ? where org_id = ?', m, org.org_id);
+  await run(c.db, 'update organizations set auto_lock_minutes = ? where org_id = ?', m, auth.org.org_id);
+  await audit(c.db, auth, 'auto_lock', m ? `${m}分` : 'オフ');
   return ok('自動ロックの設定を保存しました', { autoLockMinutes: m });
+}
+
+/** 期間を過ぎた利用ログと操作履歴は、毎日の後片付け（cleanup）で削除する */
+async function setLogRetention(c: Ctx): Promise<ApiResult> {
+  const auth = await requireMaster(c);
+  const d = c.data.logRetentionDays;
+  if (typeof d !== 'number' || !Number.isInteger(d) || (d !== 0 && d < MIN_RETENTION_DAYS) || d > MAX_RETENTION_DAYS) {
+    throw new ApiError(`保存期間は 0（無期限）または ${MIN_RETENTION_DAYS}〜${MAX_RETENTION_DAYS} 日で指定してください`);
+  }
+  await run(c.db, 'update organizations set log_retention_days = ? where org_id = ?', d, auth.org.org_id);
+  await audit(c.db, auth, 'log_retention', d ? `${d}日` : '無期限');
+  return ok('ログの保存期間を保存しました', { logRetentionDays: d });
+}
+
+/** 組織と、ユーザー・ログなどすべてのデータを削除する。元に戻せない */
+async function deleteOrg(c: Ctx): Promise<ApiResult> {
+  const { org } = await confirmMaster(c);
+  if (str(c.data.confirmName) !== org.name) throw new ApiError('組織名が一致しません');
+  const tables = ['sessions', 'approval_requests', 'logs', 'audit_logs', 'users', 'organizations'];
+  await c.db.batch(tables.map((t) => c.db.prepare(`delete from ${t} where org_id = ?`).bind(org.org_id)));
+  return ok('組織を削除しました');
+}
+
+// ---------- パスワードの変更と復旧 ----------
+
+/** 本人（または組織の管理者）が、今のパスワードを確かめて変更する */
+async function changePassword(c: Ctx): Promise<ApiResult> {
+  const wanted = text(c.data.userId, 'ユーザーID', 64);
+  const newHash = passHash(c.data.newPasswordHash);
+  const auth = await authenticatePassword(c);
+  // 管理者パスワードは、どの ID でも通る。別人のつもりで管理者パスワードを変えないようにする
+  if (auth.isMaster !== (wanted === 'MASTER')) throw new ApiError('IDまたはパスワードが正しくありません');
+  const { org, userId } = auth;
+  const stored = await hashForStorage(newHash);
+  if (auth.isMaster) await run(c.db, 'update organizations set master_pass_hash = ? where org_id = ?', stored, org.org_id);
+  else {
+    await run(
+      c.db, 'update users set hashed_password = ?, updated_at = ? where org_id = ? and user_id = ?',
+      stored, isoAfter(0), org.org_id, userId,
+    );
+  }
+  await revokeSessions(c.db, org.org_id, userId);
+  await audit(c.db, auth, 'password_change');
+  return ok('パスワードを変更しました');
+}
+
+/** 復旧コードを作り直す。前のコードは使えなくなる */
+async function issueRecoveryCode(c: Ctx): Promise<ApiResult> {
+  const auth = await confirmMaster(c);
+  const recovery = await newRecoveryCode();
+  await run(c.db, 'update organizations set recovery_hash = ? where org_id = ?', recovery.hash, auth.org.org_id);
+  await audit(c.db, auth, 'recovery_issue');
+  return ok('復旧コードを発行しました', { recoveryCode: recovery.code });
+}
+
+/** 管理者パスワードを忘れたとき。コードは1回だけ使え、新しいコードに置き換わる */
+async function resetMaster(c: Ctx): Promise<ApiResult> {
+  const org = await findOrg(c);
+  const limit: Limit = { key: `recover:${org.org_id}:${c.ip}`, max: 5, windowSec: 15 * MIN };
+  if (!(await hit(c.db, limit))) throw new ApiError(TOO_MANY);
+  const newHash = passHash(c.data.newPasswordHash);
+  const given = await sha256Hex(normalizeCode(c.data.recoveryCode));
+  if (!org.recovery_hash || !(await same(given, org.recovery_hash))) throw new ApiError('復旧コードが正しくありません');
+  const recovery = await newRecoveryCode();
+  const r = await run(
+    c.db, 'update organizations set master_pass_hash = ?, recovery_hash = ? where org_id = ? and recovery_hash = ?',
+    await hashForStorage(newHash), recovery.hash, org.org_id, given,
+  );
+  if (!r.meta.changes) throw new ApiError('復旧コードが正しくありません');
+  await revokeSessions(c.db, org.org_id, 'MASTER');
+  await audit(c.db, { org, userId: 'MASTER', userName: '管理者' }, 'master_recover');
+  return ok('管理者パスワードを再設定しました', { recoveryCode: recovery.code });
 }
 
 // ---------- 登録フォーム（利用者本人・認証不要） ----------
@@ -476,6 +674,7 @@ async function selfRegister(c: Ctx): Promise<ApiResult> {
     throw new ApiError('そのユーザーIDは既に使われています。別のIDを入力してください。');
   }
   await refund(db, limit);
+  await audit(db, { org, userId: id, userName: name }, 'self_register', id);
   return ok('登録が完了しました', { userId: id });
 }
 
@@ -485,12 +684,29 @@ async function health({ db }: Ctx): Promise<ApiResult> {
   let tablesReady = false;
   try {
     await first(db, 'select org_code from organizations limit 1');
-    await first(db, 'select key from rate_limits limit 1');
+    await first(db, 'select id from audit_logs limit 1');
     tablesReady = true;
   } catch (e) {
     console.error('health:', e);
   }
   return ok('OK', { tablesReady });
+}
+
+// ---------- 毎日の後片付け（Cron） ----------
+
+export async function cleanup(db: D1Database): Promise<void> {
+  const now = isoAfter(0);
+  const expired = (t: string) => db.prepare(
+    `delete from ${t} where created_at < (
+       select strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || o.log_retention_days || ' days')
+         from organizations o where o.org_id = ${t}.org_id and o.log_retention_days > 0)`,
+  );
+  await db.batch([
+    db.prepare('delete from sessions where expires_at <= ?').bind(now),
+    db.prepare('delete from rate_limits where expires_at <= ?').bind(now),
+    db.prepare('delete from approval_requests where created_at < ?').bind(isoAfter(-30 * DAY * 1000)),
+    expired('logs'), expired('audit_logs'),
+  ]);
 }
 
 // ---------- helpers ----------

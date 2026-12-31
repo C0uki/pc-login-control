@@ -25,7 +25,7 @@ export default function MainScreen() {
           <Text style={styles.hello}>{session?.userName || session?.userId} さん</Text>
           <Text style={styles.role}>
             {org?.name}
-            {session?.isMaster ? '（全員の依頼を承認できます）' : ''}
+            {session?.isAdmin ? '（全員の依頼を承認できます）' : ''}
           </Text>
         </View>
         <Pressable
