@@ -50,7 +50,19 @@ fn supervise() -> ExitCode {
     }
 }
 
+/// あとで原因を調べられるように、エラーをファイルに残す
+fn log(message: &str) {
+    use std::io::Write;
+    let dir = platform::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::File::options().append(true).create(true).open(dir.join("error.log")) {
+        let secs = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+        let _ = writeln!(f, "{secs} {message}");
+    }
+}
+
 fn run_screen() -> ExitCode {
+    std::panic::set_hook(Box::new(|info| log(&info.to_string())));
     let app = APP.get_or_init(app::App::load).clone();
     platform::start(|| {
         if let Some(app) = APP.get() {
@@ -60,7 +72,7 @@ fn run_screen() -> ExitCode {
     match ui::run(app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("画面を表示できませんでした: {e}");
+            log(&format!("画面を表示できませんでした: {e}"));
             ExitCode::FAILURE
         }
     }

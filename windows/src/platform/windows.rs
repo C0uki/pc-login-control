@@ -65,7 +65,7 @@ pub fn start(on_exit: fn()) {
         );
         HELPER.store(helper as isize, SeqCst);
         if SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0).is_null() {
-            eprintln!("キーボードフックを登録できませんでした: {}", GetLastError());
+            crate::log(&format!("キーボードフックを登録できませんでした: {}", GetLastError()));
         }
         refresh_covers();
 
@@ -111,7 +111,7 @@ fn exit() -> ! {
 }
 
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+    if code == HC_ACTION as i32 {
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.into()) } < 0;
         let key = Key {
@@ -119,6 +119,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
             alt: info.flags & LLKHF_ALTDOWN != 0 || down(VK_MENU),
             ctrl: down(VK_CONTROL),
             shift: down(VK_SHIFT),
+            up: matches!(wparam as u32, WM_KEYUP | WM_SYSKEYUP),
             ours: foreground_is_ours(),
         };
         if is_test_exit(key) {
@@ -240,9 +241,16 @@ pub fn minimize() {
 
 /// ロック中に定期的に呼ぶ。他のアプリが前に出ていたら、ロック画面に戻す
 pub fn guard() {
-    if !foreground_is_ours() || unsafe { IsIconic(main_window()) } != 0 {
-        front();
+    if foreground_is_ours() && unsafe { IsIconic(main_window()) } == 0 {
+        return;
     }
+    // 直前に入力を送ったアプリは、前面に出ることを Windows に許可される。
+    // 無操作時間が 0 に戻るため、ロック中にだけ使うこと
+    unsafe {
+        let nothing: INPUT = std::mem::zeroed();
+        SendInput(1, &nothing, size_of::<INPUT>() as i32);
+    }
+    front();
 }
 
 pub fn idle_secs() -> Option<u64> {

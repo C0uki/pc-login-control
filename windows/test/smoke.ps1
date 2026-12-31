@@ -145,6 +145,7 @@ try {
   $actions = node $seed logs $org.token
   Assert ($actions -eq 'login,logout,login,logout') "終了したときも、利用終了が残る（$actions）"
 } finally {
+  Get-Content (Join-Path $data 'error.log') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "error.log: $_" }
   Get-Process ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue | Stop-Process -Force
   if ($notepad) { Stop-Process -Id $notepad.Id -Force -ErrorAction SilentlyContinue }
   Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
