@@ -62,10 +62,18 @@ function Test-Covers {
   [W]::GetWindowRect([W]::GetForegroundWindow(), [ref]$r) | Out-Null
   (Test-Front) -and $r.L -le 0 -and $r.T -le 0 -and $r.R -ge [W]::GetSystemMetrics(0) -and $r.B -ge [W]::GetSystemMetrics(1)
 }
+function Assert-Corners([string]$when) {
+  $w = [W]::GetSystemMetrics(0) - 1; $h = [W]::GetSystemMetrics(1) - 1
+  $bmp = [System.Drawing.Bitmap]::new($w + 1, $h + 1)
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size); $g.Dispose()
+  $found = foreach ($p in @(0, 0), @($w, 0), @(0, $h), @($w, $h), @(0, 300), @($w, 300)) { $bmp.GetPixel($p[0], $p[1]).Name }
+  $bmp.Dispose()
+  Assert (@($found | Where-Object { $_ -ne 'fff5f5f7' }).Count -eq 0) "${when}、画面の端まで覆っている（$found）"
+}
 function Test-Policy {
   (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableTaskMgr -eq 1
 }
-function Type([string]$text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300 }
+function Send-Text([string]$text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300 }
 
 $data = Join-Path $env:LOCALAPPDATA 'PCLoginControl'
 if (Test-Path $data) { throw "既に設定があります: $data" }
@@ -79,9 +87,10 @@ try {
   Wait-For '初期設定の画面が、画面全体に出る' 40 { Test-Covers }
   Start-Sleep 2; Shot 'setup'
   Assert (-not (Test-Policy)) '設定前は、タスクマネージャーを止めない'
-  Type $org.orgCode; Type '{ENTER}'
+  Send-Text $org.orgCode; Send-Text '{ENTER}'
   Wait-For '設定するとロックし、タスクマネージャーを止める' 15 { Test-Policy }
   Start-Sleep 1; Shot 'locked'
+  Assert-Corners 'ロックしたとき'
 
   Start-Process $Exe; Start-Sleep 2
   Assert (@(Get-Process ([IO.Path]::GetFileNameWithoutExtension($Exe))).Count -eq 2) '二重に起動しない（見張り役と画面の2つだけ）'
@@ -103,11 +112,11 @@ try {
   Wait-For '画面を強制終了しても、ロック画面が戻る' 20 { Test-Covers }
   Start-Sleep 2
 
-  Type 'taro{TAB}wrong{ENTER}'; Start-Sleep 3
+  Send-Text 'taro{TAB}wrong{ENTER}'; Start-Sleep 3
   Assert (Test-Covers) '間違ったパスワードではロックが外れない'
   Shot 'wrong-password'
   Start-Sleep 3
-  Type 'taro-pass{ENTER}'
+  Send-Text 'taro-pass{ENTER}'
   Wait-For '正しいパスワードで、作業画面に戻る' 15 { -not (Test-Front) }
   $loggedIn = Get-Date
   Start-Sleep 1
@@ -123,10 +132,11 @@ try {
   Wait-For '予告のあと、自動でロックする' 75 { Test-Policy }
   Start-Sleep 2; Shot 'auto-locked'
   Assert (Test-Covers) '自動ロックのあと、ロック画面が全体に出る'
+  Assert-Corners '自動ロックのあと'
   $actions = node $seed logs $org.token
   Assert ($actions -eq 'login,logout') "利用ログに開始と終了が残る（$actions）"
 
-  Type 'taro{TAB}taro-pass{ENTER}'
+  Send-Text 'taro{TAB}taro-pass{ENTER}'
   Wait-For 'もう一度ログインできる' 15 { -not (Test-Front) }
   Start-Sleep 1
   [W]::Press([byte[]](0x11, 0x12, 0x10, 0x51))

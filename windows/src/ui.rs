@@ -27,6 +27,8 @@ pub fn run(app: Shared) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PC Login Control")
+            // 枠なしの普通の窓では、端の1ピクセルに後ろの画面が透ける
+            .with_fullscreen(true)
             .with_decorations(false)
             .with_inner_size([1280.0, 800.0]),
         ..Default::default()
