@@ -47,8 +47,13 @@ pub fn run(app: Shared) -> eframe::Result {
 
 fn set_style(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    if let Some(bytes) = platform::font_files().iter().find_map(|f| std::fs::read(f).ok()) {
-        fonts.font_data.insert("ja".into(), Arc::new(FontData::from_owned(bytes)));
+    if let Some((file, bytes)) = platform::font_files().iter().find_map(|f| Some((f, std::fs::read(f).ok()?))) {
+        let mut font = FontData::from_owned(bytes);
+        if file.ends_with("YuGothM.ttc") {
+            // 游ゴシックは行の上に寄って表示されるため、中央に下げる
+            font.tweak.y_offset_factor = 0.32;
+        }
+        fonts.font_data.insert("ja".into(), Arc::new(font));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().insert(0, "ja".into());
         }

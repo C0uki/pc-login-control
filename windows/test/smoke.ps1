@@ -119,7 +119,7 @@ try {
   Wait-For '画面を強制終了しても、ロック画面が戻る' 20 { Test-Covers }
   Start-Sleep 2
 
-  Send-Text 'taro{TAB}wrong{ENTER}'; Start-Sleep 3
+  Send-Text 'taro{TAB}'; Send-Text 'wrong{ENTER}'; Start-Sleep 3
   Assert (Test-Covers) '間違ったパスワードではロックが外れない'
   Shot 'wrong-password'
   Start-Sleep 3
@@ -143,7 +143,7 @@ try {
   $actions = node $seed logs $org.token
   Assert ($actions -eq 'login,logout') "利用ログに開始と終了が残る（$actions）"
 
-  Send-Text 'taro{TAB}taro-pass{ENTER}'
+  Send-Text 'taro{TAB}'; Send-Text 'taro-pass{ENTER}'
   Wait-For 'もう一度ログインできる' 15 { -not (Test-Visible) }
   Start-Sleep 1
   [W]::Press([byte[]](0x11, 0x12, 0x10, 0x51))
