@@ -159,7 +159,7 @@ impl View {
         heading(ui, "このPCの初期設定", "組織コードを入力してください。管理コンソールの「設定」に表示されています。入力は初回だけです。");
         messages(ui, s);
         let focus = std::mem::take(&mut self.input.focus);
-        let enter = field(ui, "組織コード", &mut self.input.code, "例: K7QM-4XPD", false, s.busy.is_none(), focus);
+        let enter = field(ui, "組織コード", &mut self.input.code, "例: K7QM-4XPD", Kind::Code, s.busy.is_none(), focus);
         if primary(ui, "設定してロック画面へ", s, Busy::Password) || enter {
             match self.input.code.trim() {
                 "" => self.app.show_error(Some("組織コードを入力してください。")),
@@ -177,8 +177,8 @@ impl View {
         let on = s.busy.is_none();
         let focus = std::mem::take(&mut self.input.focus);
         let to_password = focus && !self.input.id.is_empty();
-        let id_enter = field(ui, "ユーザーID", &mut self.input.id, "", false, on, focus && !to_password);
-        let enter = field(ui, "パスワード", &mut self.input.password, "", true, on, to_password || id_enter);
+        let id_enter = field(ui, "ユーザーID", &mut self.input.id, "", Kind::Name, on, focus && !to_password);
+        let enter = field(ui, "パスワード", &mut self.input.password, "", Kind::Password, on, to_password || id_enter);
         let id = self.input.id.trim().to_owned();
         if primary(ui, "ログイン", s, Busy::Password) || enter {
             if id.is_empty() {
@@ -224,8 +224,8 @@ impl View {
         messages(ui, s);
         let on = s.busy.is_none();
         let focus = std::mem::take(&mut self.input.focus);
-        let a = field(ui, "今の組織の管理者パスワード", &mut self.input.password, "", true, on, focus);
-        let b = field(ui, "認証コード（2段階認証を設定している場合だけ）", &mut self.input.totp, "6桁の数字", false, on, false);
+        let a = field(ui, "今の組織の管理者パスワード", &mut self.input.password, "", Kind::Password, on, focus);
+        let b = field(ui, "認証コード（2段階認証を設定している場合だけ）", &mut self.input.totp, "6桁の数字", Kind::Code, on, false);
         if primary(ui, "変更へ進む", s, Busy::Password) || a || b {
             if self.input.password.is_empty() {
                 self.app.show_error(Some("管理者パスワードを入力してください。"));
@@ -330,20 +330,33 @@ fn message(ui: &mut Ui, text: &str, color: Color32, fill: Color32) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// 日本語も入力できる
+    Name,
+    Code,
+    Password,
+}
+
 /// 入力欄。Enter が押されたら true
-fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, secret: bool, enabled: bool, focus: bool) -> bool {
+fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, kind: Kind, enabled: bool, focus: bool) -> bool {
     ui.add_space(18.0);
     let name = ui.label(RichText::new(label).size(14.0));
     ui.add_space(6.0);
     let edit = egui::TextEdit::singleline(value)
         .hint_text(RichText::new(hint).size(17.0))
-        .password(secret)
+        .password(kind == Kind::Password)
         .font(egui::FontId::proportional(17.0))
         .margin(Margin::symmetric(16, 12))
         .desired_width(f32::INFINITY);
     let r = ui.add_enabled(enabled, edit).labelled_by(name.id);
     if focus {
         r.request_focus();
+    }
+    // 日本語入力がオンのままだと、パスワードがかなに変わっても気づけない。Windows では
+    // パスワード欄の指定が無視されるため、日本語入力そのものを止める
+    if kind != Kind::Name && r.has_focus() {
+        ui.output_mut(|o| o.ime = None);
     }
     r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }

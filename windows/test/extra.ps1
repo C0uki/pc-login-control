@@ -1,0 +1,78 @@
+# 環境を変えて確認する：一般ユーザー（管理者権限なし）、日本語入力、2台目の画面
+# ユーザーの追加、言語とドライバーのインストールを伴うため、使い捨ての仮想マシンだけで実行すること。
+param([Parameter(Mandatory)][string]$Exe, [ValidateSet('user', 'ime', 'monitor')][string[]]$Only = @('user', 'ime', 'monitor'))
+if (-not $env:GITHUB_ACTIONS) { throw '使い捨ての仮想マシン（GitHub Actions）だけで実行してください' }
+. (Join-Path $PSScriptRoot 'lib.ps1')
+$process = [IO.Path]::GetFileNameWithoutExtension($Exe)
+$data = Join-Path $env:LOCALAPPDATA 'PCLoginControl'
+
+function Stop-App {
+  [W]::Press([byte[]](0x11, 0x12, 0x10, 0x51))
+  Wait-For '終了できる' 15 { -not (Get-Process $process -ErrorAction SilentlyContinue) }
+  Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
+}
+function Test-User {
+  $password = [guid]::NewGuid().ToString() + 'aA1!'
+  $secure = ConvertTo-SecureString $password -AsPlainText -Force
+  New-LocalUser staff -Password $secure | Out-Null
+  Add-LocalGroupMember Users staff -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force C:\pclc | Out-Null
+  Copy-Item $Exe C:\pclc
+  [Environment]::SetEnvironmentVariable('PCLC_API_URL', $env:PCLC_API_URL, 'Machine')
+  $org = node $seed create | ConvertFrom-Json
+  Start-Process "C:\pclc\$name" -WorkingDirectory C:\pclc -LoadUserProfile -Credential ([pscredential]::new('staff', $secure))
+  Wait-For '一般ユーザーでも、初期設定の画面が全体に出る' 60 { Test-Covers }
+  $owner = (Invoke-CimMethod (Get-Screen) GetOwner).User
+  Assert ($owner -eq 'staff') "一般ユーザーとして動いている（$owner）"
+  Start-Sleep 2; Send-Text $org.orgCode; Send-Text '{ENTER}'; Start-Sleep 4
+  Shot 'user-locked'
+  foreach ($k in @(@{ n = 'Win'; v = 0x5B }, @{ n = 'Alt+Tab'; v = 0x12, 0x09 }, @{ n = 'Alt+F4'; v = 0x12, 0x73 }, @{ n = 'Ctrl+Shift+Esc'; v = 0x11, 0x10, 0x1B })) {
+    [W]::Press([byte[]]$k.v); Start-Sleep -Milliseconds 700
+    Assert (Test-Covers) "一般ユーザー：$($k.n) を押しても、ロック画面のまま"
+  }
+  $sid = (Get-LocalUser staff).SID.Value
+  $policy = (Get-ItemProperty "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Policies\System" -ErrorAction SilentlyContinue).DisableTaskMgr
+  Write-Host "info 一般ユーザーの DisableTaskMgr = '$policy'"
+  Send-Text 'taro{TAB}'; Send-Text 'taro-pass{ENTER}'
+  Wait-For '一般ユーザーでも、ログインできる' 15 { -not (Test-Visible) }
+  Stop-App
+}
+function Test-Ime {
+  Install-Language ja-JP | Out-Null
+  Set-WinUserLanguageList ja-JP -Force
+  Set-WinDefaultInputMethodOverride -InputTip '0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}'
+  Start-Process ctfmon; Start-Sleep 5
+  $org = node $seed create | ConvertFrom-Json
+  Start-Process $Exe
+  Wait-For '初期設定の画面が出る' 60 { Test-Covers }
+  Start-Sleep 3
+  [W]::Press([byte[]](0x16)); Start-Sleep 1 # 日本語入力をオンにする
+  Send-Text $org.orgCode; Shot 'ime-code'; Send-Text '{ENTER}'
+  Wait-For '日本語入力がオンでも、組織コードを入力できる' 15 { Test-Policy }
+  Start-Sleep 2
+  [W]::Press([byte[]](0x16)); Start-Sleep 1
+  Send-Text 'taro'; Start-Sleep 1; Shot 'ime-typing'
+  Send-Text '{ENTER}'; Start-Sleep 1; Shot 'ime-committed'
+  Send-Text '{TAB}'; Send-Text 'taro-pass'; Shot 'ime-password'
+  Send-Text '{ENTER}'
+  Wait-For '日本語入力がオンでも、日本語のIDとパスワードでログインできる' 15 { -not (Test-Visible) }
+  $users = node $seed users $org.token | ConvertFrom-Json
+  Assert ("$users" -eq 'たろ') "かなに変換されたIDで記録される（$users）"
+  Stop-App
+}
+function Test-Monitor {
+  winget install --id VirtualDrivers.Virtual-Display-Driver --exact --silent --accept-source-agreements --accept-package-agreements 2>&1 | ForEach-Object { Write-Host "winget: $_" }
+  winget search virtual-display 2>&1 | ForEach-Object { Write-Host "winget: $_" }
+  Get-PnpDevice -Class Display, Monitor -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "display: $($_.Status) $($_.FriendlyName)" }
+  Wait-For '2台目の画面がつながる' 30 { [W]::GetSystemMetrics(80) -ge 2 }
+}
+try {
+  if ($Only -contains 'user') { Test-User }
+  if ($Only -contains 'ime') { Test-Ime }
+  if ($Only -contains 'monitor') { Test-Monitor }
+} finally {
+  foreach ($d in $data, 'C:\Users\staff\AppData\Local\PCLoginControl') {
+    Get-Content (Join-Path $d 'error.log') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "error.log: $_" }
+  }
+  Get-Process $process -ErrorAction SilentlyContinue | Stop-Process -Force
+}

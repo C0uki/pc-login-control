@@ -1,0 +1,13 @@
+# 手元のサーバーを起動して、テストを動かす:  pwsh test/with-server.ps1 smoke.ps1 <exe>
+param([Parameter(Mandatory)][string]$Test, [Parameter(Mandatory)][string]$Exe, [string]$Only)
+$ErrorActionPreference = 'Stop'
+$Exe = (Resolve-Path $Exe).Path
+$env:PCLC_API_URL = 'http://127.0.0.1:8787/api'
+Push-Location (Join-Path $PSScriptRoot '../../cloudflare')
+npm ci
+npx wrangler d1 migrations apply DB --local
+Set-Content smoke.vars "BASIC_USER=u`nBASIC_PASS=p"
+$server = Start-Process node -PassThru -NoNewWindow -ArgumentList 'node_modules/wrangler/bin/wrangler.js', 'dev', '--local', '--port', '8787', '--env-file', 'smoke.vars'
+Pop-Location
+foreach ($i in 1..60) { try { Invoke-RestMethod $env:PCLC_API_URL | Out-Null; break } catch { Start-Sleep 1 } }
+try { if ($Only) { & (Join-Path $PSScriptRoot $Test) $Exe $Only } else { & (Join-Path $PSScriptRoot $Test) $Exe } } finally { taskkill /T /F /PID $server.Id | Out-Null }

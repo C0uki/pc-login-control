@@ -44,17 +44,7 @@ jobs:
             windows/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: 実際に動かして、ロックが外れないか確認
-        env:
-          PCLC_API_URL: http://127.0.0.1:8787/api
-        run: |
-          Push-Location ../cloudflare
-          npm ci
-          npx wrangler d1 migrations apply DB --local
-          Set-Content smoke.vars "BASIC_USER=u`nBASIC_PASS=p"
-          $server = Start-Process node -PassThru -NoNewWindow -ArgumentList 'node_modules/wrangler/bin/wrangler.js', 'dev', '--local', '--port', '8787', '--env-file', 'smoke.vars'
-          Pop-Location
-          foreach ($i in 1..60) { try { Invoke-RestMethod $env:PCLC_API_URL | Out-Null; break } catch { Start-Sleep 1 } }
-          try { ./test/smoke.ps1 "$PWD/target/release/pc-login-control.exe" } finally { taskkill /T /F /PID $server.Id | Out-Null }
+        run: ./test/with-server.ps1 smoke.ps1 target/release/pc-login-control.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -64,3 +54,39 @@ jobs:
         with:
           name: PCLoginControl-test
           path: windows/target/release/pc-login-control.exe
+
+  # 別の Windows と、別の使い方でも動くか確認する
+  other:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: server-2022, os: windows-2022, test: smoke.ps1 }
+          - { name: windows-11, os: windows-11-arm, test: smoke.ps1 }
+          - { name: user, os: windows-latest, test: extra.ps1, only: user }
+          - { name: ime, os: windows-latest, test: extra.ps1, only: ime }
+          - { name: monitor, os: windows-latest, test: extra.ps1, only: monitor }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: PCLoginControl-test
+          path: windows/exe
+      - run: ./test/with-server.ps1 ${{ matrix.test }} exe/pc-login-control.exe ${{ matrix.only }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.name }}
+          path: windows/smoke-out
