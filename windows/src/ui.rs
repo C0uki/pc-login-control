@@ -195,7 +195,7 @@ impl View {
                 self.app.request_approval(id);
             }
         }
-        if link(ui, "管理者の方：組織コードを変更", s) {
+        if !s.managed && link(ui, "管理者の方：組織コードを変更", s) {
             self.app.show_error(None);
             self.input.page = Page::ResetOrg;
         }

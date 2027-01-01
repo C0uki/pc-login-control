@@ -34,6 +34,8 @@ pub enum Busy {
 #[derive(Clone, Default)]
 pub struct State {
     pub org: Option<Org>,
+    /// 組織がインストーラーで設定されている（画面からは変更できない）
+    pub managed: bool,
     pub user: Option<User>,
     pub started_at: Option<Instant>,
     pub notice: Option<String>,
@@ -78,11 +80,32 @@ fn org_file() -> PathBuf {
     platform::data_dir().join("org.json")
 }
 
+fn read_org(path: PathBuf) -> Option<Org> {
+    fs::read(path).ok().and_then(|raw| serde_json::from_slice(&raw).ok())
+}
+
+/// インストーラーが実行ファイルの隣に置いた設定。一般ユーザーは書き換えられない
+fn managed_org() -> Option<Org> {
+    read_org(std::env::current_exe().ok()?.with_file_name("org.json"))
+}
+
+pub fn is_configured() -> bool {
+    managed_org().is_some() || read_org(org_file()).is_some()
+}
+
+/// インストーラーから使う。組織コードを確かめて、設定をファイルに書く
+pub fn write_org(code: &str, path: &str) -> Result<(), String> {
+    let org = api::org_info(code)?;
+    let raw = serde_json::to_vec(&org).map_err(|e| e.to_string())?;
+    fs::write(path, raw).map_err(|e| e.to_string())
+}
+
 impl App {
     /// 保存してある組織を読み込む。あれば、起動した時点でロックする
     pub fn load() -> Shared {
-        let org = fs::read(org_file()).ok().and_then(|raw| serde_json::from_slice(&raw).ok());
-        Arc::new(Self { state: Mutex::new(State { org, ..State::default() }), ctx: OnceLock::new() })
+        let managed = managed_org();
+        let state = State { managed: managed.is_some(), org: managed.or_else(|| read_org(org_file())), ..State::default() };
+        Arc::new(Self { state: Mutex::new(state), ctx: OnceLock::new() })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

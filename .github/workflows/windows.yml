@@ -43,12 +43,29 @@ jobs:
             ~/.cargo/registry
             windows/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: インストーラーを作る（テスト版と配布版）
+        run: |
+          New-Item -ItemType Directory -Force dist/test, dist/release | Out-Null
+          Copy-Item target/release/pc-login-control.exe dist/test
+          cargo build --locked --release
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target/release/pc-login-control.exe dist/release
+          ./installer/build.ps1 dist/test/pc-login-control.exe "$PWD/dist/setup-test"
+          ./installer/build.ps1 dist/release/pc-login-control.exe "$PWD/dist/setup"
       - uses: actions/upload-artifact@v4
         with:
           name: PCLoginControl-test
-          path: windows/target/release/pc-login-control.exe
+          path: windows/dist/test/pc-login-control.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCLoginControl-Setup-test
+          path: windows/dist/setup-test/PCLoginControl-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCLoginControl-Setup
+          path: windows/dist/setup/PCLoginControl-Setup.exe
       - name: 実際に動かして、ロックが外れないか確認
-        run: ./test/with-server.ps1 smoke.ps1 target/release/pc-login-control.exe
+        run: ./test/with-server.ps1 smoke.ps1 dist/test/pc-login-control.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -65,6 +82,7 @@ jobs:
         include:
           - { name: server-2022, os: windows-2022, test: smoke.ps1 }
           - { name: windows-11, os: windows-11-arm, test: smoke.ps1 }
+          - { name: installer, os: windows-latest, test: installer.ps1 }
           - { name: user, os: windows-latest, test: extra.ps1, only: user }
           - { name: ime, os: windows-latest, test: extra.ps1, only: ime }
           - { name: monitor, os: windows-latest, test: extra.ps1, only: monitor }
@@ -83,9 +101,9 @@ jobs:
           architecture: x64
       - uses: actions/download-artifact@v4
         with:
-          name: PCLoginControl-test
+          name: ${{ matrix.name == 'installer' && 'PCLoginControl-Setup-test' || 'PCLoginControl-test' }}
           path: windows/exe
-      - run: ./test/with-server.ps1 ${{ matrix.test }} exe/pc-login-control.exe ${{ matrix.only }}
+      - run: ./test/with-server.ps1 ${{ matrix.test }} (Get-Item exe/*.exe).FullName ${{ matrix.only }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

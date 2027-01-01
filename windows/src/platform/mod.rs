@@ -49,6 +49,19 @@ fn is_test_exit(k: Key) -> bool {
     cfg!(feature = "test-build") && !k.up && k.ctrl && k.alt && k.shift && k.vk == u32::from(b'Q')
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pause_file() -> std::path::PathBuf {
+    data_dir().join("paused")
+}
+
+/// テスト版だけ：緊急終了のあと30分は、自動で起動し直さない
+pub fn paused_by_test_exit() -> bool {
+    cfg!(feature = "test-build")
+        && std::fs::metadata(pause_file())
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() < 30 * 60))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

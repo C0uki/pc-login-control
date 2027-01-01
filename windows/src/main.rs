@@ -17,14 +17,24 @@ use std::{
 };
 
 const CHILD: &str = "--screen";
+/// タスクスケジューラからの自動起動。設定がなければ、何も出さずに終わる
+const AUTO: &str = "--auto";
+/// インストーラーから使う：--set-org <組織コード> <書き込むファイル>
+const SET_ORG: &str = "--set-org";
 
 static APP: OnceLock<app::Shared> = OnceLock::new();
 
 fn main() -> ExitCode {
-    if std::env::args().nth(1).as_deref() == Some(CHILD) || !platform::CAN_LOCK {
-        run_screen()
-    } else {
-        supervise()
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [SET_ORG, code, path] => match app::write_org(code, path) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        [CHILD] => run_screen(),
+        [AUTO] if !app::is_configured() || platform::paused_by_test_exit() => ExitCode::SUCCESS,
+        _ if platform::CAN_LOCK => supervise(),
+        _ => run_screen(),
     }
 }
 

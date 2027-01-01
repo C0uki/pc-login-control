@@ -27,7 +27,7 @@ use windows_sys::{
     w,
 };
 
-use super::{Key, blocks, is_test_exit};
+use super::{Key, blocks, is_test_exit, pause_file};
 
 pub const CAN_LOCK: bool = true;
 
@@ -89,7 +89,10 @@ unsafe extern "system" fn helper_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 front();
             }
         }
-        WM_TEST_EXIT => exit(),
+        WM_TEST_EXIT => {
+            let _ = std::fs::create_dir_all(data_dir()).and_then(|()| std::fs::write(pause_file(), ""));
+            exit()
+        }
         WM_ENDSESSION if is_helper && wparam != 0 => {
             if let Some(f) = ON_EXIT.get() {
                 f();
