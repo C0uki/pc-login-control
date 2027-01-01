@@ -22,6 +22,18 @@ public static class W {
   public static uint VisiblePid() {
     uint p; GetWindowThreadProcessId(WindowFromPoint(new Point { X = GetSystemMetrics(0) / 2, Y = GetSystemMetrics(1) / 2 }), out p); return p;
   }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  // 前面の窓と、画面の中央に見えている窓
+  public static string Describe() {
+    var o = "";
+    foreach (var h in new[] { GetForegroundWindow(), WindowFromPoint(new Point { X = GetSystemMetrics(0) / 2, Y = GetSystemMetrics(1) / 2 }) }) {
+      var c = new System.Text.StringBuilder(200); var t = new System.Text.StringBuilder(200); uint p; Rect r;
+      GetClassName(h, c, 200); GetWindowText(h, t, 200); GetWindowThreadProcessId(h, out p); GetWindowRect(h, out r);
+      o += string.Format("[{0} '{1}' pid={2} {3},{4}-{5},{6}] ", c, t, p, r.L, r.T, r.R, r.B);
+    }
+    return o;
+  }
   public static uint PidAt(int x, int y) { uint p; GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out p); return p; }
   public static void Press(params byte[] keys) {
     foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
@@ -45,6 +57,7 @@ function Shot([string]$name) {
 }
 function Assert([bool]$ok, [string]$what) {
   if ($ok) { Write-Host "ok   $what"; return }
+  Write-Host "foreground at failure: $script:seen"
   Shot 'FAILED'
   Write-Host "foreground pid: $([W]::ForegroundPid()) / screen pid: $((Get-Screen).ProcessId)"
   throw "FAILED: $what"
@@ -68,7 +81,9 @@ function Test-Visible { $p = Get-Screen; $p -and [W]::VisiblePid() -eq $p.Proces
 function Test-Covers {
   $r = [W+Rect]::new()
   [W]::GetWindowRect([W]::GetForegroundWindow(), [ref]$r) | Out-Null
-  (Test-Front) -and (Test-Visible) -and $r.L -le 0 -and $r.T -le 0 -and $r.R -ge [W]::GetSystemMetrics(0) -and $r.B -ge [W]::GetSystemMetrics(1)
+  $ok = (Test-Front) -and (Test-Visible) -and $r.L -le 0 -and $r.T -le 0 -and $r.R -ge [W]::GetSystemMetrics(0) -and $r.B -ge [W]::GetSystemMetrics(1)
+  if (-not $ok) { $script:seen = [W]::Describe() }
+  $ok
 }
 function Assert-Corners([string]$when) {
   $w = [W]::GetSystemMetrics(0) - 1; $h = [W]::GetSystemMetrics(1) - 1

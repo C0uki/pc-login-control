@@ -30,8 +30,11 @@ try {
       @{ n = 'Win'; v = 0x5B }, @{ n = 'Win+D'; v = 0x5B, 0x44 }, @{ n = 'Alt+Tab'; v = 0x12, 0x09 },
       @{ n = 'Alt+F4'; v = 0x12, 0x73 }, @{ n = 'Ctrl+Esc'; v = 0x11, 0x1B },
       @{ n = 'Ctrl+Shift+Esc'; v = 0x11, 0x10, 0x1B })) {
-    [W]::Press([byte[]]$k.v); Start-Sleep -Milliseconds 700
-    Assert (Test-Covers) "$($k.n) を押しても、ロック画面のまま"
+    foreach ($i in 1..5) {
+      [W]::Press([byte[]]$k.v); Start-Sleep -Milliseconds 400
+      if (-not (Test-Covers)) { Assert $false "$($k.n) を押しても、ロック画面のまま（$i 回目）" }
+    }
+    Write-Host "ok   $($k.n) を5回押しても、ロック画面のまま"
   }
   Shot 'still-locked'
 

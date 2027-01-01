@@ -35,6 +35,15 @@ function Test-User {
   Write-Host "info 一般ユーザーの DisableTaskMgr = '$policy'"
   Send-Text 'taro{TAB}'; Send-Text 'taro-pass{ENTER}'
   Wait-For '一般ユーザーでも、ログインできる' 15 { -not (Test-Visible) }
+  # このテストは管理者として動くため、ここで開くメモ帳も管理者権限になる
+  $admin = Start-Process notepad -PassThru
+  Wait-For '管理者権限のアプリを前に出した' 15 { [W]::ForegroundPid() -eq $admin.Id }
+  Wait-For '管理者権限のアプリが前にあっても、自動ロックで画面を覆う' 200 { Test-Covers }
+  Shot 'user-over-admin'
+  Start-Sleep 2
+  [W]::Press([byte[]](0x5B)); Start-Sleep 1
+  Assert (Test-Covers) 'そのあと Win を押しても、ロック画面のまま'
+  Stop-Process $admin -Force
   Stop-App
 }
 function Test-Ime {
