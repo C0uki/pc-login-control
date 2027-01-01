@@ -1,74 +1,56 @@
-# ① バックエンド接続手順（オーナー・初回のみ）
+# ① サーバーの準備（システム提供者）
 
-このシステムを「動く状態」にするための、**オーナーが一度だけ**行う設定です。
-所要 15〜20 分、基本ブラウザだけで完了します。導入者（各組織の管理者）はこの作業は不要です。
+Cloudflare のアカウントと Node.js 22 以上が必要です。
 
-> 前提: リポジトリはすでに Vercel に接続され、`main` へのマージで自動デプロイされています。
-> ここでやるのは「Supabase を用意して Vercel に繋ぐ」ことです。
+## 今の環境を更新する場合
 
----
+`cloudflare/` で、**この順番**に実行します。
 
-## STEP A. Supabase を用意する
+```bash
+npm ci
+npm test
 
-1. [supabase.com](https://supabase.com/) にログイン → **New project**
-   - Name: 任意（例 `pc-login-control`）
-   - Database Password: 任意（後で使わないが控えておく）
-   - Region: 近い場所（例 Tokyo）
-2. 作成後、左メニュー **Settings（歯車）→ API** を開く
-3. 次の2つをコピーして控える
-   - **Project URL**（`https://xxxx.supabase.co`）→ `SUPABASE_URL`
-   - **Project API keys → `service_role`**（`secret` と表示される長い文字列）→ `SUPABASE_SERVICE_ROLE_KEY`
+# 1. 念のためバックアップ（パスワードの情報を含むので、リポジトリの外に置く）
+npx wrangler d1 export DB --remote --output ../../pclc-backup.sql
 
-> ⚠️ `service_role` キーは**秘密鍵**です。GitHub 等に貼らないでください（Vercel の環境変数にだけ入れます）。
+# 2. DBを更新（列とテーブルの追加だけ。既存の組織には組織コードが発行される）
+npm run migrate
 
----
+# 3. 公開
+npm run deploy
+```
 
-## STEP B. Vercel に環境変数を設定する
+- DBの更新だけなら、公開中の旧版はそのまま動きます。
+- 公開後にログインした人のパスワードは、新しい形式に置き換わります。その後に旧版の Worker へ戻すと、**その人は旧版でログインできなくなります**。
+- 旧版のPCアプリからは、利用終了が記録されなくなります。新しいアプリに入れ替えてください。
 
-1. [vercel.com](https://vercel.com/) → プロジェクト **pc-login-control** を開く
-2. **Settings → Environment Variables**
-3. 次を追加（Environment は Production / Preview / Development すべてにチェック推奨）
+## 新しく作る場合
 
-   | Key | Value |
-   |-----|-------|
-   | `SUPABASE_URL` | STEP A の Project URL |
-   | `SUPABASE_SERVICE_ROLE_KEY` | STEP A の service_role キー |
-   | `SIGNUP_CODE` | （任意）組織作成を合言葉で制限したい場合のみ |
+1. DBを作り、表示された `database_id` を `wrangler.jsonc` に書く。`routes` のドメインも自分のものに変える
 
-4. **Deployments** タブ → 最新デプロイの「…」→ **Redeploy**
-   （環境変数は再デプロイで反映されます）
+   ```bash
+   npx wrangler login
+   npx wrangler d1 create pc-login-control
+   ```
 
----
+2. `npm run migrate` と `npm run deploy` を実行する
+3. 管理コンソールの Basic 認証を設定する（未設定の間は誰も開けません。組織の作成にもこの認証が必要です）
 
-## STEP C. データベースを初期化する
+   ```bash
+   npx wrangler secret put BASIC_USER
+   npx wrangler secret put BASIC_PASS
+   ```
 
-1. `https://<あなたのapp>.vercel.app/` を開く（= Web 管理コンソール）
-2. 一番下の「**オーナー向け：初回セットアップ**」を展開
-3. 「**SQLをコピー**」を押す
-4. Supabase に戻り、左メニュー **SQL Editor → New query** に貼り付けて **Run**
-   - `organizations` / `users` / `logs` / `approval_requests` テーブルが作られます
-5. コンソールに戻って「**再確認**」→ 導入状態がすべて緑になれば完了
+4. `react-native/packages/core/src/config.ts` の `API_URL` を自分のドメインに変える
 
-   - 🟢 API 接続 / 🟢 環境変数(Supabase) / 🟢 DBテーブル
+## 確認
 
----
+管理コンソールを開き、赤いエラーが出ずにログイン画面が表示されれば完了です。
 
-## 動作確認
+| 症状 | 対処 |
+|---|---|
+| 「データベースの準備ができていません」 | `npm run migrate` を実行する |
+| Basic 認証を通れない | `BASIC_USER` / `BASIC_PASS` を設定し直す |
+| ログインのときだけサーバーエラーになる | Workers のログを確認する。`exceededCpu` なら、パスワード処理が無料プランのCPU時間（10ms）を超えている。有料プランへの変更を検討する |
 
-コンソールで「**組織を作成**」→ 組織名と管理者パスワードを入れて作成 →
-**組織ID** が表示されればバックエンドは正常です。そのまま「組織にログイン」で
-ユーザー登録・ログ・承認が使えます。
-
----
-
-## うまくいかないとき
-
-| 症状 | 原因 / 対処 |
-|------|-------------|
-| API 接続が 🔴 | 右上 ⚙️ の URL を確認。通常は空欄（同一オリジン）でOK |
-| 環境変数が 🔴 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` 未設定、または **Redeploy 忘れ** |
-| DBテーブルが 🟡/🔴 | STEP C の SQL を未実行。SQL Editor で実行後に「再確認」 |
-| 「組織が見つかりません」 | まだ組織未作成。先に「組織を作成」 |
-| 401/500 が返る | service_role キーの貼り間違い（anon キーではなく service_role） |
-
-次 → [② PC/スマホアプリのビルド手順](02-build-clients.md) / [③ 導入チェックリスト](03-checklist.md)
+次 → [② アプリのビルド](02-build-clients.md)

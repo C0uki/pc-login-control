@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PC Login Control 管理コンソール</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">PC Login Control <span id="brandSub">管理コンソール</span></div>
+    <button id="logoutBtn" class="ghost-btn hidden">ログアウト</button>
+  </header>
+
+  <!-- ================= ログイン前 ================= -->
+  <main id="authArea" class="container narrow hidden">
+    <p id="setupWarning" class="msg error hidden"></p>
+
+    <form id="loginView" class="card">
+      <h1>管理者ログイン</h1>
+      <p id="loginError" class="msg error hidden" role="alert"></p>
+      <div id="savedOrg" class="saved-org hidden">
+        <div>
+          <div class="sub">組織</div>
+          <div id="savedOrgName" class="strong"></div>
+        </div>
+        <button type="button" id="changeOrg" class="link-btn">別の組織</button>
+      </div>
+      <div id="orgCodeField" class="field">
+        <label for="loginOrgCode">組織コード</label>
+        <input id="loginOrgCode" type="text" placeholder="例: K7QM-4XPD" autocomplete="organization" autocapitalize="characters" spellcheck="false" />
+        <p class="hint">次回からは入力不要です。以前の36文字の組織IDも使えます。</p>
+      </div>
+      <div class="field">
+        <label for="loginUser">ユーザーID（組織の管理者は空欄）</label>
+        <input id="loginUser" type="text" maxlength="64" autocomplete="username" autocapitalize="none" spellcheck="false" />
+      </div>
+      <div class="field">
+        <label for="loginPw">パスワード</label>
+        <input id="loginPw" type="password" autocomplete="current-password" />
+      </div>
+      <div id="totpField" class="field hidden">
+        <label for="loginTotp">認証アプリの6桁のコード</label>
+        <input id="loginTotp" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" />
+        <p class="hint">認証アプリをなくした場合: 組織の管理者は、下のリンクから復旧コードで解除できます。それ以外の管理者は、組織の管理者に解除を頼んでください。</p>
+      </div>
+      <button id="loginBtn" class="primary-btn wide">ログイン</button>
+      <p class="switch"><button type="button" id="showRecover" class="link-btn">管理者パスワードを忘れた・認証アプリをなくした</button></p>
+      <p class="switch">はじめて使う方は <button type="button" id="showCreate" class="link-btn">組織を作成</button></p>
+    </form>
+
+    <form id="recoverView" class="card hidden">
+      <h1>管理者パスワードの再設定</h1>
+      <p class="hint">組織の作成時に控えた復旧コードを使います。2段階認証も解除されます。ユーザーのパスワードは、管理者が「ユーザー」画面で再設定できます。</p>
+      <p id="recoverError" class="msg error hidden" role="alert"></p>
+      <div class="field"><label for="recOrg">組織コード</label>
+        <input id="recOrg" type="text" placeholder="例: K7QM-4XPD" autocapitalize="characters" spellcheck="false" /></div>
+      <div class="field"><label for="recCode">復旧コード</label>
+        <input id="recCode" type="text" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" /></div>
+      <div class="field"><label for="recPw">新しい管理者パスワード（8文字以上）</label>
+        <input id="recPw" type="password" autocomplete="new-password" /></div>
+      <div class="field"><label for="recPw2">新しい管理者パスワード（確認）</label>
+        <input id="recPw2" type="password" autocomplete="new-password" /></div>
+      <button id="recoverBtn" class="primary-btn wide">再設定してログイン</button>
+      <p class="switch"><button type="button" id="recoverBack" class="link-btn">ログインに戻る</button></p>
+    </form>
+
+    <form id="createView" class="card hidden">
+      <h1>組織を作成</h1>
+      <p class="hint">会社や事務所ごとに1つ作成します。</p>
+      <p id="createError" class="msg error hidden" role="alert"></p>
+      <div class="field">
+        <label for="orgName">組織名</label>
+        <input id="orgName" type="text" placeholder="例: ○○事務所" maxlength="100" />
+      </div>
+      <div class="field">
+        <label for="createPw">管理者パスワード（8文字以上）</label>
+        <input id="createPw" type="password" autocomplete="new-password" />
+        <p class="hint">作成後に表示される復旧コードと一緒に、必ず控えてください。</p>
+      </div>
+      <div class="field">
+        <label for="createPw2">管理者パスワード（確認）</label>
+        <input id="createPw2" type="password" autocomplete="new-password" />
+      </div>
+      <button id="createBtn" class="primary-btn wide">作成してログイン</button>
+      <p class="switch"><button type="button" id="showLogin" class="link-btn">ログインに戻る</button></p>
+    </form>
+  </main>
+
+  <!-- ================= ログイン後 ================= -->
+  <div id="adminArea" class="hidden">
+    <nav class="tabs" aria-label="メニュー">
+      <button class="tab" data-tab="home">ホーム<span id="pendingBadge" class="count hidden"></span></button>
+      <button class="tab" data-tab="users">ユーザー</button>
+      <button class="tab" data-tab="logs">ログ</button>
+      <button class="tab" data-tab="settings">設定</button>
+    </nav>
+
+    <main class="container">
+      <p id="toast" class="msg hidden" role="status"></p>
+
+      <section id="tab-home" class="hidden">
+        <div id="guide" class="card hidden">
+          <h2>使い始めるまでの3ステップ</h2>
+          <ol class="steps">
+            <li><div><b>ユーザーを登録する</b><p class="hint">PCを使う人のIDとパスワードを決めます。</p>
+              <button id="guideAdd" class="primary-btn">ユーザーを登録</button></div></li>
+            <li><div><b>PCに組織コードを入力する</b><p class="hint">PCアプリの初回起動時に入力します。</p>
+              <div class="copy-box"><code class="org-code"></code><button class="ghost-btn copy-code">コピー</button></div></div></li>
+            <li><div><b>スマホに同じコードを入力する</b><p class="hint">スマホでPCのログインを承認する場合だけ必要です。</p></div></li>
+          </ol>
+        </div>
+        <div id="emergencyAlert" class="msg error hidden" role="status"><span id="emergencyAlertText"></span>
+          <button type="button" id="emergencyGo" class="link-btn">設定を開く</button></div>
+        <div class="card">
+          <div class="card-head"><h2>承認待ち</h2><span id="liveState" class="sub">自動で更新中</span></div>
+          <ul id="approvalList" class="list"></ul>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>最近の利用</h2><button id="moreLogs" class="link-btn">すべて見る</button></div>
+          <ul id="recentLogs" class="list"></ul>
+        </div>
+      </section>
+
+      <section id="tab-users" class="hidden">
+        <div class="card">
+          <div class="card-head"><h2>ユーザー <span id="userCount" class="sub"></span></h2><button id="openAdd" class="primary-btn">ユーザーを登録</button></div>
+          <div class="toolbar">
+            <input id="userSearch" type="search" placeholder="IDか名前で探す" aria-label="IDか名前で探す" />
+            <button id="openImport" class="ghost-btn">CSVで取り込む</button>
+            <button id="exportUsers" class="ghost-btn">CSVで保存</button>
+          </div>
+          <ul id="userList" class="list"></ul>
+        </div>
+        <p class="hint center">本人に登録してもらう場合は <button id="gotoForm" class="link-btn">登録フォームの設定</button></p>
+      </section>
+
+      <section id="tab-logs" class="hidden">
+        <div class="card">
+          <div class="card-head"><h2>ログ</h2><button id="exportLogs" class="ghost-btn">CSVで保存</button></div>
+          <form id="logFilter" class="toolbar">
+            <select id="logKind" aria-label="ログの種類"><option value="getLogs">PCの利用</option><option value="getAudit">管理操作</option></select>
+            <input id="logFrom" type="date" aria-label="開始日" /><span class="sub">〜</span><input id="logTo" type="date" aria-label="終了日" />
+            <button class="ghost-btn">表示</button>
+          </form>
+          <ul id="logList" class="list"></ul>
+          <button id="nextLogs" class="ghost-btn wide hidden">さらに表示</button>
+        </div>
+      </section>
+
+      <section id="tab-settings" class="hidden">
+        <div class="card">
+          <h2>組織コード</h2>
+          <p class="hint">PCとスマホのアプリを初めて使うときに入力します。</p>
+          <div class="copy-box"><code class="org-code"></code><button class="ghost-btn copy-code">コピー</button></div>
+        </div>
+        <form id="autoLockForm" class="card">
+          <h2>PCの自動ロック</h2>
+          <p class="hint">操作がないまま時間が過ぎると、PCをロック画面に戻します。変更は次にPCへログインしたときから有効です。</p>
+          <div class="field">
+            <label for="autoLock">ロックするまでの時間</label>
+            <div class="row">
+              <select id="autoLock">
+                <option value="0">自動ロックしない</option><option value="5">5分</option><option value="10">10分</option>
+                <option value="15">15分</option><option value="30">30分</option><option value="60">60分</option>
+              </select>
+              <button class="primary-btn">保存</button>
+            </div>
+          </div>
+        </form>
+        <form id="regForm" class="card">
+          <div class="card-head"><h2>登録フォーム</h2><span id="regState" class="pill"></span></div>
+          <p class="hint">利用者が自分でIDとパスワードを登録できるページです。登録コードを知っている人だけが登録できます。</p>
+          <div class="field">
+            <label for="regCode">登録コード（空にして保存すると停止）</label>
+            <div class="row">
+              <input id="regCode" type="text" placeholder="例: sakura2027" maxlength="64" spellcheck="false" />
+              <button class="primary-btn">保存</button>
+            </div>
+          </div>
+          <div id="regShare" class="hidden">
+            <p class="hint">このURLと登録コードを利用者に伝えてください。</p>
+            <div class="copy-box"><code id="formUrl"></code><button type="button" id="copyFormUrl" class="ghost-btn">コピー</button></div>
+          </div>
+        </form>
+        <div class="card">
+          <h2>利用者のパスワード変更</h2>
+          <p class="hint">利用者が自分でパスワードを変えられるページです。このURLを伝えてください。</p>
+          <div class="copy-box"><code id="pwUrl"></code><button type="button" id="copyPwUrl" class="ghost-btn">コピー</button></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>自分の2段階認証</h2><span id="totpState" class="pill"></span></div>
+          <p class="hint">管理画面とスマホアプリへのログインに、認証アプリ（Google Authenticator など）のコードも必要にします。PCのロック解除は、パスワードだけのままです。</p>
+          <form id="totpForm" class="field"><label for="totpPw">自分のパスワード</label>
+            <div class="row"><input id="totpPw" type="password" autocomplete="current-password" /><button id="totpSubmit" class="primary-btn"></button></div></form>
+          <form id="totpSetup" class="hidden">
+            <p>1. 認証アプリでQRコードを読み取る</p>
+            <canvas id="totpQr" role="img" aria-label="2段階認証の設定用QRコード"></canvas>
+            <p class="hint center">読み取れない場合は <a id="totpLink" href="#">認証アプリを開く</a> か、次のキーを入力してください。</p>
+            <div class="copy-box"><code id="totpSecret"></code><button type="button" id="copyTotp" class="ghost-btn">コピー</button></div>
+            <div class="field"><label for="totpCode">2. 表示された6桁のコードを入力する</label>
+              <div class="row"><input id="totpCode" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" /><button class="primary-btn">有効にする</button></div></div>
+          </form>
+        </div>
+        <div id="masterSettings">
+          <form id="retentionForm" class="card">
+            <h2>ログの保存期間</h2>
+            <p class="hint">期間を過ぎた利用ログと操作履歴は、1日1回、自動で削除します。削除したログは元に戻せません。</p>
+            <div class="field"><label for="retention">保存する期間</label>
+              <div class="row">
+                <select id="retention"><option value="0">無期限</option><option value="90">90日</option><option value="180">180日</option>
+                  <option value="365">1年</option><option value="1095">3年</option><option value="1825">5年</option></select>
+                <button class="primary-btn">保存</button>
+              </div></div>
+          </form>
+          <form id="masterPwForm" class="card">
+            <h2>管理者パスワード</h2>
+            <div class="field"><label for="mOld">今の管理者パスワード</label><input id="mOld" type="password" autocomplete="current-password" /></div>
+            <div class="field"><label for="mNew">新しい管理者パスワード（8文字以上）</label><input id="mNew" type="password" autocomplete="new-password" /></div>
+            <div class="field"><label for="mNew2">新しい管理者パスワード（確認）</label><input id="mNew2" type="password" autocomplete="new-password" /></div>
+            <button class="primary-btn wide">変更する</button>
+          </form>
+          <form id="recoveryForm" class="card">
+            <div class="card-head"><h2>復旧コード</h2><span id="recoveryState" class="pill"></span></div>
+            <p class="hint">管理者パスワードを忘れたときに使います。新しく発行すると、前のコードは使えなくなります。</p>
+            <div class="field"><label for="recoveryPw">管理者パスワード</label>
+              <div class="row"><input id="recoveryPw" type="password" autocomplete="current-password" /><button class="primary-btn">発行</button></div></div>
+          </form>
+          <form id="emergencyForm" class="card">
+            <div class="card-head"><h2>緊急解除コード</h2><span id="emergencyState" class="pill"></span></div>
+            <p class="hint">回線の故障などでPCがインターネットにつながらないとき、ロックを開けるためのコードです。つながっているPCでは使えません。使った記録は、つながったあとで利用ログに残ります。</p>
+            <p class="hint">発行し直すと、前のコードは使えなくなります。PCには、インターネットにつながっていれば約5分で伝わります。</p>
+            <div class="field"><label for="emergencyPw">管理者パスワード</label>
+              <div class="row"><input id="emergencyPw" type="password" autocomplete="current-password" /><button class="primary-btn">発行</button></div></div>
+            <button type="button" id="emergencyOff" class="link-btn hidden">コードを無効にする</button>
+          </form>
+          <form id="deleteOrgForm" class="card">
+            <h2>組織の削除</h2>
+            <p class="hint">ユーザー、ログ、設定をすべて削除します。PCとスマホにもログインできなくなり、元に戻せません。</p>
+            <div class="field"><label for="delName">確認のため、組織名を入力</label><input id="delName" type="text" autocomplete="off" /></div>
+            <div class="field"><label for="delPw">管理者パスワード</label><input id="delPw" type="password" autocomplete="current-password" /></div>
+            <button class="danger-btn wide">組織を削除する</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ユーザー登録 / 編集 -->
+  <dialog id="userDialog" aria-labelledby="userDialogTitle">
+    <form id="userForm">
+      <h2 id="userDialogTitle"></h2>
+      <p id="userError" class="msg error hidden" role="alert"></p>
+      <div class="field"><label for="uId">ユーザーID</label><input id="uId" type="text" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" /></div>
+      <div class="field"><label for="uName">名前</label><input id="uName" type="text" maxlength="100" autocomplete="off" /></div>
+      <div class="field">
+        <label for="uPw" id="uPwLabel"></label>
+        <input id="uPw" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
+        <p id="uPwHint" class="hint"></p>
+      </div>
+      <label id="uAdminRow" class="check"><input id="uAdmin" type="checkbox" /> 管理者にする（ユーザー管理、承認、設定ができます）</label>
+      <button type="button" id="uTotpReset" class="link-btn hidden">2段階認証を解除（認証アプリをなくしたとき）</button>
+      <div class="dialog-actions">
+        <button type="button" id="userCancel" class="ghost-btn">キャンセル</button>
+        <button id="userSave" class="primary-btn"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- CSV 取り込み -->
+  <dialog id="importDialog" aria-labelledby="importTitle">
+    <h2 id="importTitle">CSVでユーザーを取り込む</h2>
+    <div id="importPick">
+      <p class="hint">1行目は見出しです。「ユーザーID」は必須で、「名前」と「パスワード」は省略できます。パスワードが空欄の人には、自動で作ります。</p>
+      <button type="button" id="importTemplate" class="link-btn">ひな形を保存</button>
+      <div class="field"><label for="importFile">CSVファイル（1000人まで）</label><input id="importFile" type="file" accept=".csv,.txt,text/csv" /></div>
+    </div>
+    <p id="importError" class="msg error hidden" role="alert"></p>
+    <div id="importPreview" class="hidden">
+      <p id="importSummary" class="strong"></p>
+      <ul id="importIssues" class="issues"></ul>
+    </div>
+    <div id="importRun" class="hidden" role="status">
+      <progress id="importProgress"></progress>
+      <p id="importStatus"></p>
+    </div>
+    <div id="importDone" class="hidden">
+      <p class="msg ok">パスワードはこの画面を閉じると二度と表示できません。一覧を保存して、本人に渡してください。</p>
+      <button type="button" id="importSave" class="primary-btn wide">IDとパスワードの一覧を保存</button>
+      <p class="switch"><button type="button" id="importCopy" class="link-btn">保存できないときは、一覧をコピー</button></p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="importClose" class="ghost-btn">閉じる</button>
+      <button type="button" id="importStart" class="primary-btn hidden">取り込む</button>
+    </div>
+  </dialog>
+
+  <!-- 復旧コード -->
+  <dialog id="recoveryDialog" aria-labelledby="recoveryTitle">
+    <h2 id="recoveryTitle">復旧コードを控えてください</h2>
+    <p class="hint">管理者パスワードを忘れたときに必要です。このコードは今しか表示されません。パスワードとは別の場所に保管してください。</p>
+    <div class="copy-box"><code id="recoveryCode"></code><button type="button" id="copyRecovery" class="ghost-btn">コピー</button></div>
+    <div class="dialog-actions"><button type="button" id="recoveryOk" class="primary-btn">控えました</button></div>
+  </dialog>
+
+  <!-- 緊急解除コード -->
+  <dialog id="emergencyDialog" aria-labelledby="emergencyTitle">
+    <h2 id="emergencyTitle">緊急解除コードを控えてください</h2>
+    <p class="hint">このコードは今しか表示されません。ネットが切れると管理画面も開けないため、紙に書いて鍵のかかる場所に保管してください。</p>
+    <div class="copy-box"><code id="emergencyCode"></code><button type="button" id="copyEmergency" class="ghost-btn">コピー</button></div>
+    <div class="dialog-actions"><button type="button" id="emergencyOk" class="primary-btn">控えました</button></div>
+  </dialog>
+
+  <script src="console/sha256.js"></script>
+  <script src="console/csv.js"></script>
+  <script src="console/qr.js"></script>
+  <script src="console/app.js"></script>
+</body>
+</html>

@@ -1,43 +1,34 @@
 // =====================================================
-// 共通型定義（GAS レスポンスと一致させること）
+// API の型（cloudflare/src/handlers.ts のレスポンスと一致させること）
 // =====================================================
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
 
-/** 認証済みユーザー */
-export interface AuthUser {
-  userId: string;
-  userName: string;
+/** 端末に設定した組織 */
+export interface Org {
+  code: string;
+  name: string;
 }
 
-/** GAS 共通レスポンス */
 export interface BaseResult {
   success: boolean;
   message: string;
+  /** unauthorized = ログインし直しが必要 / totp_required = 2段階認証のコードが必要 */
+  code?: 'unauthorized' | 'totp_required';
+}
+
+export interface OrgInfoResult extends BaseResult {
+  orgCode?: string;
+  orgName?: string;
 }
 
 export interface LoginResult extends BaseResult {
+  token?: string;
   userId?: string;
   userName?: string;
-  orgId?: string;
-  orgName?: string;
-}
-
-export interface CreateOrgResult extends BaseResult {
-  orgId?: string;
-  orgName?: string;
-}
-
-export interface RequestApprovalResult extends BaseResult {
-  requestId?: string;
-  userName?: string;
-  expiresInSec?: number;
-}
-
-export interface CheckApprovalResult extends BaseResult {
-  status?: ApprovalStatus;
-  userId?: string;
-  userName?: string;
+  isMaster?: boolean;
+  /** 組織の管理者、または管理者に指定されたユーザー */
+  isAdmin?: boolean;
 }
 
 export interface ApprovalRequest {
@@ -45,16 +36,13 @@ export interface ApprovalRequest {
   userId: string;
   userName: string;
   deviceName: string;
+  matchCode: string | null;
   status: ApprovalStatus;
   createdAt: string;
 }
 
 export interface ListRequestsResult extends BaseResult {
   requests?: ApprovalRequest[];
-}
-
-export interface RespondRequestResult extends BaseResult {
-  status?: ApprovalStatus;
 }
 
 export interface LogEntry {
@@ -66,8 +54,4 @@ export interface LogEntry {
 
 export interface GetLogsResult extends BaseResult {
   logs?: LogEntry[];
-}
-
-export interface RegisterResult extends BaseResult {
-  userId?: string;
 }

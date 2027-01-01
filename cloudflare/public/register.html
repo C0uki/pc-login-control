@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ユーザー登録 | PC Login Control</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="container narrow">
+    <div class="card">
+      <h1>ユーザー登録</h1>
+      <p id="orgLine" class="hint">組織を確認しています…</p>
+      <p id="msg" class="msg error hidden" role="alert"></p>
+
+      <form id="form" class="hidden">
+        <div class="field">
+          <label for="code">登録コード</label>
+          <input id="code" type="text" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" />
+          <p class="hint">管理者から受け取ったコードです。</p>
+        </div>
+        <div class="field">
+          <label for="userName">名前</label>
+          <input id="userName" type="text" placeholder="例: 山田 太郎" maxlength="100" autocomplete="name" />
+        </div>
+        <div class="field">
+          <label for="userId">ユーザーID</label>
+          <input id="userId" type="text" placeholder="例: yamada" maxlength="64" autocomplete="username" autocapitalize="none" spellcheck="false" />
+          <p class="hint">PCにログインするときに使います。自由に決められます。</p>
+        </div>
+        <div class="field">
+          <label for="pw">パスワード（8文字以上）</label>
+          <input id="pw" type="password" autocomplete="new-password" />
+        </div>
+        <div class="field">
+          <label for="pw2">パスワード（確認）</label>
+          <input id="pw2" type="password" autocomplete="new-password" />
+        </div>
+        <button id="submitBtn" class="primary-btn wide">登録する</button>
+      </form>
+
+      <div id="done" class="hidden" role="status">
+        <p class="msg ok">登録が完了しました。</p>
+        <p>ユーザーID <code id="doneId"></code> と、決めたパスワードでPCにログインできます。</p>
+        <p class="hint">このページは閉じてかまいません。</p>
+      </div>
+    </div>
+  </main>
+
+  <script src="console/sha256.js"></script>
+  <script src="console/register.js"></script>
+</body>
+</html>

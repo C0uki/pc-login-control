@@ -1,5 +1,5 @@
 // =====================================================
-// モバイル: ログイン画面
+// モバイル: 初回の組織コード入力 → ログイン
 // =====================================================
 
 import React, { useState } from 'react';
@@ -13,32 +13,50 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useAuth } from '../context/AuthContext';
+import { TotpRequired, useAuth } from '../context/AuthContext';
 import { colors } from '../theme';
 
 export default function LoginScreen() {
-  const { signIn } = useAuth();
+  const { org, notice, setOrgCode, clearOrg, signIn } = useAuth();
+  const [code, setCode] = useState('');
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
+  /** null = 2段階認証のコードは不要（サーバーから求められたら入力欄を出す） */
+  const [totp, setTotp] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onSubmit = async () => {
+  const submit = async (missing: string | null, action: () => Promise<void>) => {
     if (loading) return;
-    if (!password) {
-      setError('パスワードを入力してください。');
+    if (missing) {
+      setError(missing);
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      await signIn(userId.trim(), password);
-      // 成功すると App 側が自動で画面を切り替える
+      await action(); // 成功すると、次の画面に自動で切り替わる
     } catch (e) {
+      if (e instanceof TotpRequired) setTotp('');
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
+  };
+  const submitCode = () =>
+    submit(code.trim() ? null : '組織コードを入力してください。', () => setOrgCode(code));
+  const submitLogin = () =>
+    submit(
+      !userId.trim() ? 'ユーザーIDを入力してください。' : !password ? 'パスワードを入力してください。' : null,
+      () => signIn(userId.trim(), password, totp ?? ''),
+    );
+
+  const message = error ?? notice;
+  const inputProps = {
+    style: styles.input,
+    placeholderTextColor: colors.placeholder,
+    autoCorrect: false,
+    editable: !loading,
   };
 
   return (
@@ -46,45 +64,82 @@ export default function LoginScreen() {
       style={styles.root}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.card}>
-        <View style={styles.logo}>
-          <View style={styles.logoMark}>
-            <Text style={styles.logoIcon}>🔐</Text>
-          </View>
-          <Text style={styles.title}>PC Login 承認</Text>
-          <Text style={styles.subtitle}>登録済みのユーザーでログイン</Text>
-        </View>
+        <Text style={styles.title}>{org ? 'ログイン' : '組織コードを入力'}</Text>
+        <Text style={styles.subtitle}>
+          {org
+            ? 'PCのログインをスマホから承認できます。'
+            : '管理者から受け取った8文字のコードです。入力は初回だけです。'}
+        </Text>
 
-        {error && (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorText}>{error}</Text>
+        {message && (
+          <View style={styles.errorBox} accessibilityLiveRegion="polite">
+            <Text style={styles.errorText}>{message}</Text>
           </View>
         )}
 
-        <Text style={styles.label}>ユーザーID</Text>
-        <TextInput
-          style={styles.input}
-          value={userId}
-          onChangeText={setUserId}
-          placeholder="IDを入力（マスターは空欄可）"
-          placeholderTextColor={colors.placeholder}
-          autoCapitalize="none"
-          autoCorrect={false}
-          editable={!loading}
-        />
-
-        <Text style={styles.label}>パスワード</Text>
-        <TextInput
-          style={styles.input}
-          value={password}
-          onChangeText={setPassword}
-          placeholder="パスワードを入力"
-          placeholderTextColor={colors.placeholder}
-          secureTextEntry
-          autoCapitalize="none"
-          autoCorrect={false}
-          editable={!loading}
-          onSubmitEditing={onSubmit}
-        />
+        {org ? (
+          <>
+            <View style={styles.org}>
+              <Text style={styles.orgName}>{org.name}</Text>
+              <Pressable
+                hitSlop={10}
+                disabled={loading}
+                onPress={() => {
+                  setError(null);
+                  clearOrg();
+                }}>
+                <Text style={styles.link}>変更</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.label}>ユーザーID</Text>
+            <TextInput
+              {...inputProps}
+              accessibilityLabel="ユーザーID"
+              value={userId}
+              onChangeText={setUserId}
+              autoCapitalize="none"
+            />
+            <Text style={styles.help}>管理者の場合は「MASTER」と入力します。</Text>
+            <Text style={styles.label}>パスワード</Text>
+            <TextInput
+              {...inputProps}
+              accessibilityLabel="パスワード"
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              autoCapitalize="none"
+              onSubmitEditing={submitLogin}
+            />
+            {totp !== null && (
+              <>
+                <Text style={styles.label}>認証アプリの6桁のコード</Text>
+                <TextInput
+                  {...inputProps}
+                  accessibilityLabel="認証アプリの6桁のコード"
+                  value={totp}
+                  onChangeText={setTotp}
+                  keyboardType="number-pad"
+                  textContentType="oneTimeCode"
+                  maxLength={6}
+                  onSubmitEditing={submitLogin}
+                />
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            <Text style={styles.label}>組織コード</Text>
+            <TextInput
+              {...inputProps}
+              accessibilityLabel="組織コード"
+              value={code}
+              onChangeText={setCode}
+              placeholder="例: K7QM-4XPD"
+              autoCapitalize="characters"
+              onSubmitEditing={submitCode}
+            />
+          </>
+        )}
 
         <Pressable
           style={({ pressed }) => [
@@ -92,12 +147,12 @@ export default function LoginScreen() {
             loading && styles.btnDisabled,
             pressed && !loading && styles.btnPressed,
           ]}
-          onPress={onSubmit}
+          onPress={org ? submitLogin : submitCode}
           disabled={loading}>
           {loading ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <Text style={styles.btnText}>ログイン</Text>
+            <Text style={styles.btnText}>{org ? 'ログイン' : '次へ'}</Text>
           )}
         </Pressable>
       </View>
@@ -119,20 +174,21 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 8 },
     elevation: 3,
   },
-  logo: { alignItems: 'center', marginBottom: 24 },
-  logoMark: {
-    width: 56,
-    height: 56,
-    borderRadius: 16,
-    backgroundColor: colors.tint,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
-  logoIcon: { fontSize: 26 },
   title: { color: colors.text, fontSize: 22, fontWeight: '600' },
-  subtitle: { color: colors.subtext, fontSize: 13, marginTop: 4 },
-  label: { color: colors.subtext, fontSize: 13, fontWeight: '500', marginBottom: 6, marginTop: 6 },
+  subtitle: { color: colors.subtext, fontSize: 14, lineHeight: 20, marginTop: 6 },
+  org: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.bg,
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 18,
+  },
+  orgName: { flex: 1, color: colors.text, fontSize: 15, fontWeight: '600' },
+  link: { color: colors.primary, fontSize: 15, fontWeight: '500' },
+  help: { color: colors.subtext, fontSize: 12, marginTop: 6 },
+  label: { color: colors.text, fontSize: 14, fontWeight: '500', marginBottom: 6, marginTop: 18 },
   input: {
     backgroundColor: colors.inputBg,
     borderColor: colors.inputBorder,
@@ -142,14 +198,13 @@ const styles = StyleSheet.create({
     fontSize: 16,
     paddingVertical: 13,
     paddingHorizontal: 16,
-    marginBottom: 14,
   },
   btn: {
     backgroundColor: colors.primary,
     borderRadius: 100,
     paddingVertical: 15,
     alignItems: 'center',
-    marginTop: 8,
+    marginTop: 24,
   },
   btnText: { color: '#fff', fontSize: 17, fontWeight: '600' },
   btnDisabled: { opacity: 0.45 },
@@ -158,7 +213,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.dangerBg,
     borderRadius: 12,
     padding: 12,
-    marginBottom: 16,
+    marginTop: 16,
   },
   errorText: { color: colors.danger, fontSize: 13 },
 });

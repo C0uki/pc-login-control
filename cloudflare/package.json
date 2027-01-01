@@ -2,10 +2,15 @@
   "name": "pc-login-control-cloudflare",
   "version": "1.0.0",
   "private": true,
-  "description": "PC Login Control — Cloudflare Workers + D1 版 API",
+  "description": "PC Login Control — API と管理コンソール（Cloudflare Workers + D1）",
   "scripts": {
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "dev": "wrangler dev",
+    "build:console": "tsc -p tsconfig.console.json",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.console.json --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "migrate": "wrangler d1 migrations apply DB --remote",
+    "migrate:local": "wrangler d1 migrations apply DB --local",
+    "deploy": "npm run build:console && wrangler deploy"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261129.1",

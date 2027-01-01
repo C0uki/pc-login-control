@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2019",
+    "module": "ES2015",
+    "lib": [
+      "DOM.Iterable",
+      "ES2019",
+      "DOM"
+    ],
+    "strict": true,
+    "skipLibCheck": true,
+    "removeComments": false,
+    "types": [],
+    "noEmitOnError": true,
+    "forceConsistentCasingInFileNames": true,
+    "rootDir": "console",
+    "outDir": "public/console"
+  },
+  "include": [
+    "console/**/*.ts"
+  ]
+}

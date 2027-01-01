@@ -14,17 +14,18 @@ import LogsScreen from './LogsScreen';
 type Tab = 'approvals' | 'logs';
 
 export default function MainScreen() {
-  const { session, signOut } = useAuth();
+  const { org, session, signOut } = useAuth();
   const [tab, setTab] = useState<Tab>('approvals');
 
   return (
     <SafeAreaView style={styles.root}>
       {/* ヘッダー */}
       <View style={styles.header}>
-        <View>
+        <View style={styles.who}>
           <Text style={styles.hello}>{session?.userName || session?.userId} さん</Text>
           <Text style={styles.role}>
-            {session?.userId === 'MASTER' ? 'マスター権限' : 'ユーザー'}
+            {org?.name}
+            {session?.isAdmin ? '（全員の依頼を承認できます）' : ''}
           </Text>
         </View>
         <Pressable
@@ -58,7 +59,11 @@ function TabButton({
   onPress: () => void;
 }) {
   return (
-    <Pressable style={styles.tab} onPress={onPress}>
+    <Pressable
+      style={styles.tab}
+      onPress={onPress}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}>
       <Text style={[styles.tabText, active && styles.tabTextActive]}>{label}</Text>
       <View style={[styles.tabIndicator, active && styles.tabIndicatorActive]} />
     </Pressable>
@@ -74,6 +79,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 16,
   },
+  who: { flex: 1, marginRight: 12 },
   hello: { color: colors.text, fontSize: 18, fontWeight: '700' },
   role: { color: colors.subtext, fontSize: 12, marginTop: 2 },
   logout: {

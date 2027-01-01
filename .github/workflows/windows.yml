@@ -1,0 +1,112 @@
+name: Windows app
+
+on:
+  pull_request:
+    paths: ['windows/**', 'cloudflare/src/**', 'cloudflare/migrations/**', '.github/workflows/windows.yml']
+  push:
+    branches: [main]
+    paths: ['windows/**', '.github/workflows/windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            windows/target
+          key: windows-${{ hashFiles('windows/Cargo.lock') }}
+      - run: cargo clippy --locked -- -D warnings
+      - run: cargo test --locked --features test-build
+      - run: cargo build --locked --release --features test-build
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            windows/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: インストーラーを作る（テスト版と配布版）
+        run: |
+          New-Item -ItemType Directory -Force dist/test, dist/release | Out-Null
+          Copy-Item target/release/pc-login-control.exe dist/test
+          cargo build --locked --release
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target/release/pc-login-control.exe dist/release
+          ./installer/build.ps1 dist/test/pc-login-control.exe "$PWD/dist/setup-test"
+          ./installer/build.ps1 dist/release/pc-login-control.exe "$PWD/dist/setup"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCLoginControl-test
+          path: windows/dist/test/pc-login-control.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCLoginControl-Setup-test
+          path: windows/dist/setup-test/PCLoginControl-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCLoginControl-Setup
+          path: windows/dist/setup/PCLoginControl-Setup.exe
+      - name: 実際に動かして、ロックが外れないか確認
+        run: ./test/with-server.ps1 smoke.ps1 dist/test/pc-login-control.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-screenshots
+          path: windows/smoke-out
+
+  # 別の Windows と、別の使い方でも動くか確認する
+  other:
+    needs: windows
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: server-2022, os: windows-2022, test: smoke.ps1 }
+          - { name: windows-11, os: windows-11-arm, test: smoke.ps1 }
+          - { name: installer, os: windows-latest, test: installer.ps1 }
+          - { name: emergency, os: windows-latest, test: emergency.ps1 }
+          - { name: user, os: windows-latest, test: extra.ps1, only: user }
+          - { name: ime, os: windows-latest, test: extra.ps1, only: ime }
+          - { name: monitor, os: windows-latest, test: extra.ps1, only: monitor }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.name == 'installer' && 'PCLoginControl-Setup-test' || 'PCLoginControl-test' }}
+          path: windows/exe
+      - run: ./test/with-server.ps1 ${{ matrix.test }} (Get-Item exe/*.exe).FullName ${{ matrix.only }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.name }}
+          path: windows/smoke-out
