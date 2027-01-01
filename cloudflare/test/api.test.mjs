@@ -353,16 +353,18 @@ test('2段階認証: 管理画面とスマホにはコードが必要で、同�
   assert.match(uri, new RegExp(`secret=${secret}`));
   assert.equal((await go()).success, true); // コードを確かめるまでは有効にならない
   assert.equal((await api('enableTotp', { token: t, totp: '000000' })).success, false);
-  assert.equal((await api('enableTotp', { token: t, totp: appCode(secret, -1) })).success, true);
+  // 先に作っておく。途中で30秒の区切りをまたいでも、どちらも有効なまま
+  const code = appCode(secret), next = appCode(secret, 1);
+  assert.equal((await api('enableTotp', { token: t, totp: code })).success, true);
   assert.equal((await api('getOrg', { token: other })).code, 'unauthorized'); // ほかの端末は入り直し
   assert.equal((await api('getOrg', { token: t })).hasTotp, true);
   assert.equal((await api('startTotp', { token: t, passwordHash: sha('totp-pass') })).success, false); // 上書きできない
 
   assert.equal((await go()).code, 'totp_required');
   assert.equal((await go('', 'mobile')).code, 'totp_required');
-  assert.equal((await go(appCode(secret, -1))).code, 'totp_required'); // 使用済み
-  assert.equal((await go(appCode(secret))).success, true);
-  assert.equal((await go(appCode(secret))).success, false);
+  assert.equal((await go(code)).code, 'totp_required'); // 使用済み
+  assert.equal((await go(next)).success, true);
+  assert.equal((await go(next)).success, false);
   // 重要な操作: ログイン中の本人ならコードは不要、パスワードだけでは不可
   const proof = { orgId: o.orgCode, passwordHash: sha('totp-pass') };
   assert.equal((await api('issueRecoveryCode', proof, newIp())).code, 'totp_required');
@@ -375,7 +377,7 @@ test('2段階認証: 管理画面とスマホにはコードが必要で、同�
   await api('updateUser', { token: t, targetUserId: 'sub', isAdmin: true });
   const st = (await go('', 'web', 'sub', 'sub')).token;
   const s = await api('startTotp', { token: st, passwordHash: sha('sub') });
-  await api('enableTotp', { token: st, totp: appCode(s.secret, -1) });
+  await api('enableTotp', { token: st, totp: appCode(s.secret) });
   assert.equal((await go('', 'pc', 'sub', 'sub')).success, true);
   // PC の成功を挟んでも、コードの試行回数は戻らない
   let r;
