@@ -23,7 +23,12 @@ cargo run --features test-build   # Windows 以外では、画面だけを確認
 `test-build` を付けると、Ctrl+Alt+Shift+Q で終了でき、環境変数 `PCLC_API_URL` で接続先を変えられます。
 **お客様に渡す版には付けないでください。**
 
-GitHub Actions の「Windows app」が、Windows 上で実際に動かして確認します（`test/smoke.ps1`）。
+GitHub Actions の「Windows app」が、Windows 上で実際に動かして確認します。
+
+- `test/smoke.ps1`：ロックが外れないこと、自動ロック、利用ログ（Windows Server 2025・2022、Windows 11）
+- `test/extra.ps1`：一般ユーザーでの起動、日本語入力、2台目の画面（使い捨ての仮想マシン専用）
+
+スリープからの復帰と Windows 10 は、実機での確認が必要です。一般ユーザーで動かすと、タスクマネージャーを無効にできません。
 キーを押したりアプリを強制終了したりするので、普段使っている PC では実行しないでください。
 
 ## 制限
