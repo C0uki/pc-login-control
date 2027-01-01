@@ -393,10 +393,15 @@ fn save_org(org: &Org) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    impl App {
+        pub fn for_test(state: State) -> Shared {
+            Arc::new(App { state: Mutex::new(state), ctx: OnceLock::new() })
+        }
+    }
+
     fn in_session(minutes: u64) -> Shared {
         let user = User { id: "u".into(), name: "u".into(), token: "t".into(), auto_lock_minutes: minutes, emergency: false };
-        let state = State { user: Some(user), ..State::default() };
-        Arc::new(App { state: Mutex::new(state), ctx: OnceLock::new() })
+        App::for_test(State { user: Some(user), ..State::default() })
     }
 
     #[test]

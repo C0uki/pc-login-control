@@ -99,6 +99,13 @@ struct Input {
     focus: bool,
 }
 
+impl Input {
+    /// 処理中は欄が無効なので、終わるまで取っておく
+    fn take_focus(&mut self, s: &State) -> bool {
+        s.busy.is_none() && std::mem::take(&mut self.focus)
+    }
+}
+
 struct View {
     app: Shared,
     input: Input,
@@ -161,7 +168,7 @@ impl View {
     fn setup(&mut self, ui: &mut Ui, s: &State) {
         heading(ui, "このPCの初期設定", "組織コードを入力してください。管理コンソールの「設定」に表示されています。入力は初回だけです。");
         messages(ui, s);
-        let focus = std::mem::take(&mut self.input.focus);
+        let focus = self.input.take_focus(s);
         let enter = field(ui, "組織コード", &mut self.input.code, "例: K7QM-4XPD", Kind::Code, s.busy.is_none(), focus);
         if primary(ui, "設定してロック画面へ", s, Busy::Password) || enter {
             match self.input.code.trim() {
@@ -178,7 +185,7 @@ impl View {
         heading(ui, "ログインしてください", s.org.as_ref().map_or("", |o| &o.name));
         messages(ui, s);
         let on = s.busy.is_none();
-        let focus = std::mem::take(&mut self.input.focus);
+        let focus = self.input.take_focus(s);
         let to_password = focus && !self.input.id.is_empty();
         let id_enter = field(ui, "ユーザーID", &mut self.input.id, "", Kind::Name, on, focus && !to_password);
         let enter = field(ui, "パスワード", &mut self.input.password, "", Kind::Password, on, to_password || id_enter);
@@ -228,7 +235,7 @@ impl View {
     fn emergency(&mut self, ui: &mut Ui, s: &State) {
         heading(ui, "緊急解除コードで開ける", "管理者が保管しているコードを入力してください。使った記録は、あとで管理者に送られます。");
         messages(ui, s);
-        let focus = std::mem::take(&mut self.input.focus);
+        let focus = self.input.take_focus(s);
         let enter = field(ui, "緊急解除コード", &mut self.input.code, "例: ABCD-EFGH-2345-6789", Kind::Code, s.busy.is_none(), focus);
         if primary(ui, "ロックを開ける", s, Busy::Password) || enter {
             match self.input.code.trim() {
@@ -247,7 +254,7 @@ impl View {
         heading(ui, "組織コードを変更", &format!("今の組織: {name}"));
         messages(ui, s);
         let on = s.busy.is_none();
-        let focus = std::mem::take(&mut self.input.focus);
+        let focus = self.input.take_focus(s);
         let a = field(ui, "今の組織の管理者パスワード", &mut self.input.password, "", Kind::Password, on, focus);
         let b = field(ui, "認証コード（2段階認証を設定している場合だけ）", &mut self.input.totp, "6桁の数字", Kind::Code, on, false);
         if primary(ui, "変更へ進む", s, Busy::Password) || a || b {
@@ -420,4 +427,27 @@ fn link(ui: &mut Ui, label: &str, s: &State) -> bool {
         ui.add_enabled(s.busy.is_none(), b).clicked()
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+
+    /// 処理中は欄が無効で、カーソルを置けない。終わってから置かないと、打った文字が消える
+    #[test]
+    fn focus_waits_until_the_field_is_enabled() {
+        let mut view = View { app: App::for_test(State::default()), input: Input { focus: true, ..Input::default() } };
+        let ctx = egui::Context::default();
+        let mut frame = |busy| {
+            let mut s = State::default();
+            s.busy = busy;
+            ctx.run_ui(egui::RawInput::default(), |ui| view.login(ui, &s)).textures_delta.clear();
+            ctx.memory(|m| m.focused()).is_some()
+        };
+        frame(Some(Busy::Password));
+        assert!(!frame(Some(Busy::Password)));
+        frame(None);
+        assert!(frame(None));
+    }
 }
