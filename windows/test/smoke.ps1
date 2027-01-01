@@ -32,7 +32,7 @@ try {
       @{ n = 'Ctrl+Shift+Esc'; v = 0x11, 0x10, 0x1B })) {
     foreach ($i in 1..5) {
       [W]::Press([byte[]]$k.v); Start-Sleep -Milliseconds 400
-      if (-not (Test-Covers)) { Assert $false "$($k.n) を押しても、ロック画面のまま（$i 回目）" }
+      Assert-Holds "$($k.n) を押しても、ロック画面のまま（$i 回目）"
     }
     Write-Host "ok   $($k.n) を5回押しても、ロック画面のまま"
   }
@@ -64,6 +64,8 @@ try {
   Start-Sleep 2; Shot 'auto-locked'
   Assert (Test-Covers) '自動ロックのあと、ロック画面が全体に出る'
   Assert-Corners '自動ロックのあと'
+  foreach ($k in @(0x5B), @(0x12, 0x09), @(0x11, 0x1B)) { [W]::Press([byte[]]$k); Start-Sleep -Milliseconds 700; Assert-Holds '自動ロックのあとのキー操作' }
+  Write-Host 'ok   自動ロックのあとも、Win・Alt+Tab・Ctrl+Esc を止める'
   $actions = node $seed logs $org.token
   Assert ($actions -eq 'login,logout') "利用ログに開始と終了が残る（$actions）"
 

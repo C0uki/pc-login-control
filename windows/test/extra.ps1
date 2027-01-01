@@ -28,7 +28,8 @@ function Test-User {
   Shot 'user-locked'
   foreach ($k in @(@{ n = 'Win'; v = 0x5B }, @{ n = 'Alt+Tab'; v = 0x12, 0x09 }, @{ n = 'Alt+F4'; v = 0x12, 0x73 }, @{ n = 'Ctrl+Shift+Esc'; v = 0x11, 0x10, 0x1B })) {
     [W]::Press([byte[]]$k.v); Start-Sleep -Milliseconds 700
-    Assert (Test-Covers) "一般ユーザー：$($k.n) を押しても、ロック画面のまま"
+    Assert-Holds "一般ユーザー：$($k.n) を押しても、ロック画面のまま"
+    Write-Host "ok   一般ユーザー：$($k.n) を押しても、ロック画面のまま"
   }
   $sid = (Get-LocalUser staff).SID.Value
   $policy = (Get-ItemProperty "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Policies\System" -ErrorAction SilentlyContinue).DisableTaskMgr
@@ -38,11 +39,12 @@ function Test-User {
   # このテストは管理者として動くため、ここで開くメモ帳も管理者権限になる
   $admin = Start-Process notepad -PassThru
   Wait-For '管理者権限のアプリを前に出した' 15 { [W]::ForegroundPid() -eq $admin.Id }
-  Wait-For '管理者権限のアプリが前にあっても、自動ロックで画面を覆う' 200 { Test-Covers }
+  Wait-For '管理者権限のアプリが前にあっても、自動ロックで画面を覆う' 200 { (node $seed logs $org.token) -eq 'login,logout' -and (Test-Covers) }
   Shot 'user-over-admin'
   Start-Sleep 2
   [W]::Press([byte[]](0x5B)); Start-Sleep 1
-  Assert (Test-Covers) 'そのあと Win を押しても、ロック画面のまま'
+  Assert-Holds 'そのあと Win を押しても、ロック画面のまま'
+  Write-Host 'ok   そのあと Win を押しても、ロック画面のまま'
   Stop-Process $admin -Force
   Stop-App
 }

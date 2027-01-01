@@ -85,6 +85,13 @@ function Test-Covers {
   if (-not $ok) { $script:seen = [W]::Describe() }
   $ok
 }
+# 他のアプリが入力を奪うことはあっても、画面は常に覆ったままで、入力もすぐに取り戻す
+function Assert-Holds([string]$what) {
+  if (Test-Covers) { return }
+  Assert (Test-Visible) "$what（画面を覆っている）"
+  foreach ($i in 1..10) { if (Test-Covers) { Write-Host "info 前面を取り戻した: $script:seen"; return }; Start-Sleep -Milliseconds 100 }
+  Assert $false $what
+}
 function Assert-Corners([string]$when) {
   $w = [W]::GetSystemMetrics(0) - 1; $h = [W]::GetSystemMetrics(1) - 1
   $bmp = [System.Drawing.Bitmap]::new($w + 1, $h + 1)
