@@ -10,7 +10,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         OnceLock,
-        atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::SeqCst},
     },
 };
 
@@ -40,6 +40,8 @@ static ON_EXIT: OnceLock<fn()> = OnceLock::new();
 
 const WM_REFRESH_COVERS: u32 = WM_APP + 1;
 const WM_TEST_EXIT: u32 = WM_APP + 2;
+/// このアプリが送ったキーの印。フックで止めないために使う
+const SENT_BY_US: usize = 0x5043_4C43;
 
 fn main_window() -> HWND {
     MAIN.load(SeqCst) as HWND
@@ -111,8 +113,8 @@ fn exit() -> ! {
 }
 
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 {
-        let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+    let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+    if code == HC_ACTION as i32 && info.dwExtraInfo != SENT_BY_US {
         let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.into()) } < 0;
         let key = Key {
             vk: info.vkCode,
@@ -246,16 +248,29 @@ pub fn minimize() {
 
 /// ロック中に定期的に呼ぶ。他のアプリが前に出ていたら、ロック画面に戻す
 pub fn guard() {
+    static TRIES: AtomicU32 = AtomicU32::new(0);
     if foreground_is_ours() && unsafe { IsIconic(main_window()) } == 0 {
+        TRIES.store(0, SeqCst);
         return;
     }
     // 直前に入力を送ったアプリは、前面に出ることを Windows に許可される。
     // 無操作時間が 0 に戻るため、ロック中にだけ使うこと
-    unsafe {
-        let nothing: INPUT = std::mem::zeroed();
-        SendInput(1, &nothing, size_of::<INPUT>() as i32);
+    if TRIES.fetch_add(1, SeqCst) == 0 {
+        send(&[unsafe { std::mem::zeroed() }]);
+    } else {
+        // スタートメニューなどは、開いている間は前面を譲らないため、Esc で閉じる
+        send(&[escape(0), escape(KEYEVENTF_KEYUP)]);
     }
     front();
+}
+
+fn escape(flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    let ki = KEYBDINPUT { wVk: VK_ESCAPE, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: SENT_BY_US };
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+}
+
+fn send(inputs: &[INPUT]) {
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
 }
 
 pub fn idle_secs() -> Option<u64> {

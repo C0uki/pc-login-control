@@ -43,6 +43,10 @@ jobs:
             ~/.cargo/registry
             windows/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCLoginControl-test
+          path: windows/target/release/pc-login-control.exe
       - name: 実際に動かして、ロックが外れないか確認
         run: ./test/with-server.ps1 smoke.ps1 target/release/pc-login-control.exe
       - uses: actions/upload-artifact@v4
@@ -50,14 +54,11 @@ jobs:
         with:
           name: smoke-screenshots
           path: windows/smoke-out
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PCLoginControl-test
-          path: windows/target/release/pc-login-control.exe
 
   # 別の Windows と、別の使い方でも動くか確認する
   other:
     needs: windows
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
