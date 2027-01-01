@@ -100,6 +100,7 @@ export default function LogsScreen() {
 }
 
 function actionLabel(action: string): string {
+  if (action === 'login(emergency)') return '利用開始（緊急解除）';
   if (action.startsWith('login')) return action.includes('mobile') ? '利用開始（スマホ承認）' : '利用開始';
   if (action === 'logout') return '利用終了';
   return action;

@@ -6,6 +6,7 @@
 
 mod api;
 mod app;
+mod emergency;
 mod platform;
 mod ui;
 

@@ -111,6 +111,8 @@
             <li><div><b>スマホに同じコードを入力する</b><p class="hint">スマホでPCのログインを承認する場合だけ必要です。</p></div></li>
           </ol>
         </div>
+        <div id="emergencyAlert" class="msg error hidden" role="status"><span id="emergencyAlertText"></span>
+          <button type="button" id="emergencyGo" class="link-btn">設定を開く</button></div>
         <div class="card">
           <div class="card-head"><h2>承認待ち</h2><span id="liveState" class="sub">自動で更新中</span></div>
           <ul id="approvalList" class="list"></ul>
@@ -225,6 +227,14 @@
             <div class="field"><label for="recoveryPw">管理者パスワード</label>
               <div class="row"><input id="recoveryPw" type="password" autocomplete="current-password" /><button class="primary-btn">発行</button></div></div>
           </form>
+          <form id="emergencyForm" class="card">
+            <div class="card-head"><h2>緊急解除コード</h2><span id="emergencyState" class="pill"></span></div>
+            <p class="hint">回線の故障などでPCがインターネットにつながらないとき、ロックを開けるためのコードです。つながっているPCでは使えません。使った記録は、つながったあとで利用ログに残ります。</p>
+            <p class="hint">発行し直すと、前のコードは使えなくなります。PCには、インターネットにつながっていれば約5分で伝わります。</p>
+            <div class="field"><label for="emergencyPw">管理者パスワード</label>
+              <div class="row"><input id="emergencyPw" type="password" autocomplete="current-password" /><button class="primary-btn">発行</button></div></div>
+            <button type="button" id="emergencyOff" class="link-btn hidden">コードを無効にする</button>
+          </form>
           <form id="deleteOrgForm" class="card">
             <h2>組織の削除</h2>
             <p class="hint">ユーザー、ログ、設定をすべて削除します。PCとスマホにもログインできなくなり、元に戻せません。</p>
@@ -292,6 +302,14 @@
     <p class="hint">管理者パスワードを忘れたときに必要です。このコードは今しか表示されません。パスワードとは別の場所に保管してください。</p>
     <div class="copy-box"><code id="recoveryCode"></code><button type="button" id="copyRecovery" class="ghost-btn">コピー</button></div>
     <div class="dialog-actions"><button type="button" id="recoveryOk" class="primary-btn">控えました</button></div>
+  </dialog>
+
+  <!-- 緊急解除コード -->
+  <dialog id="emergencyDialog" aria-labelledby="emergencyTitle">
+    <h2 id="emergencyTitle">緊急解除コードを控えてください</h2>
+    <p class="hint">このコードは今しか表示されません。ネットが切れると管理画面も開けないため、紙に書いて鍵のかかる場所に保管してください。</p>
+    <div class="copy-box"><code id="emergencyCode"></code><button type="button" id="copyEmergency" class="ghost-btn">コピー</button></div>
+    <div class="dialog-actions"><button type="button" id="emergencyOk" class="primary-btn">控えました</button></div>
   </dialog>
 
   <script src="console/sha256.js"></script>

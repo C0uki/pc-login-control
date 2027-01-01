@@ -26,5 +26,6 @@ if (command === 'logs') {
   await call('register', { token: admin.token, newUserId: 'taro', newUserName: '山田 太郎', newPasswordHash: sha('taro-pass') });
   await call('register', { token: admin.token, newUserId: 'たろ', newUserName: '日本語 太郎', newPasswordHash: sha('taro-pass') });
   await call('setAutoLock', { token: admin.token, autoLockMinutes: 2 });
-  console.log(JSON.stringify({ orgCode, token: admin.token }));
+  const { emergencyCode } = await call('issueEmergencyCode', { orgId: orgCode, passwordHash: sha('master-pass') });
+  console.log(JSON.stringify({ orgCode, token: admin.token, emergencyCode }));
 }

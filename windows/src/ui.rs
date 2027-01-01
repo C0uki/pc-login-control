@@ -82,6 +82,7 @@ enum Page {
     #[default]
     Login,
     ResetOrg,
+    Emergency,
 }
 
 #[derive(Default)]
@@ -148,6 +149,7 @@ impl eframe::App for View {
                 (_, Some(_)) => self.session(ui, &s),
                 (Some(_), None) if s.waiting.is_some() => self.waiting(ui, &s),
                 (Some(_), None) if self.input.page == Page::ResetOrg => self.reset_org(ui, &s),
+                (Some(_), None) if self.input.page == Page::Emergency => self.emergency(ui, &s),
                 (Some(_), None) => self.login(ui, &s),
             });
         });
@@ -195,6 +197,10 @@ impl View {
                 self.app.request_approval(id);
             }
         }
+        if s.offline && s.has_emergency && link(ui, "ネットにつながらないとき：緊急解除コードを使う", s) {
+            self.app.show_error(None);
+            self.input.page = Page::Emergency;
+        }
         if !s.managed && link(ui, "管理者の方：組織コードを変更", s) {
             self.app.show_error(None);
             self.input.page = Page::ResetOrg;
@@ -215,6 +221,23 @@ impl View {
         ui.add_space(16.0);
         if button(ui, "やめる", false, true, false) {
             self.app.cancel_approval();
+        }
+    }
+
+    fn emergency(&mut self, ui: &mut Ui, s: &State) {
+        heading(ui, "緊急解除コードで開ける", "管理者が保管しているコードを入力してください。使った記録は、あとで管理者に送られます。");
+        messages(ui, s);
+        let focus = std::mem::take(&mut self.input.focus);
+        let enter = field(ui, "緊急解除コード", &mut self.input.code, "例: ABCD-EFGH-2345-6789", Kind::Code, s.busy.is_none(), focus);
+        if primary(ui, "ロックを開ける", s, Busy::Password) || enter {
+            match self.input.code.trim() {
+                "" => self.app.show_error(Some("緊急解除コードを入力してください。")),
+                code => self.app.emergency(code.to_owned()),
+            }
+        }
+        if link(ui, "戻る", s) {
+            self.app.show_error(None);
+            self.input.page = Page::Login;
         }
     }
 
@@ -247,7 +270,8 @@ impl View {
             ui.vertical_centered(|ui| ui.label(RichText::new(format!("{left}秒")).size(64.0)));
             return;
         }
-        heading(ui, &format!("{} さんが利用中", user.name), &elapsed(s));
+        let title = if user.emergency { "緊急解除で利用中".to_owned() } else { format!("{} さんが利用中", user.name) };
+        heading(ui, &title, &elapsed(s));
         ui.add_space(20.0);
         if button(ui, "利用を終了する", true, true, false) {
             self.app.end("利用を終了しました。".into());

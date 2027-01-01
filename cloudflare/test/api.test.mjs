@@ -408,3 +408,51 @@ test('契約人数の上限は、同時に登録しても超えず、運営者�
   await set(null);
   assert.equal((await add('g')).success, true);
 });
+
+test('緊急解除コード: PC に配るのはハッシュだけで、使った記録は1回だけ残る', async () => {
+  const o = await createOrg('緊急テスト', 'em-pass');
+  const t = (await signIn('MASTER', 'em-pass', 'web', o.orgCode)).token;
+  await api('register', { token: t, newUserId: 'sub', newPasswordHash: sha('sub') });
+  await api('updateUser', { token: t, targetUserId: 'sub', isAdmin: true });
+  const st = (await signIn('sub', 'sub', 'web', o.orgCode)).token;
+  const info = async () => (await api('orgInfo', { orgId: o.orgCode })).emergencyHash;
+  const issue = () => api('issueEmergencyCode', { orgId: o.orgCode, token: t, passwordHash: sha('em-pass') });
+  assert.equal(await info(), null);
+  assert.equal((await api('issueEmergencyCode', { orgId: o.orgCode, token: t })).success, false); // パスワードが必要
+  assert.equal((await api('issueEmergencyCode', { orgId: o.orgCode, userId: 'sub', passwordHash: sha('sub') })).success, false);
+
+  const { emergencyCode } = await issue();
+  assert.match(emergencyCode, /^([A-HJ-NP-Z2-9]{4}-){3}[A-HJ-NP-Z2-9]{4}$/);
+  const raw = emergencyCode.replaceAll('-', '');
+  assert.equal(await info(), sha(raw));
+
+  const rows = async () => (await api('getLogs', { token: t })).logs;
+  const start = Date.now() - 3_600_000, end = start + 60_000;
+  const report = (code, id, x = {}) => api('reportEmergency', {
+    orgId: o.orgCode, reportToken: sha(`report:${code}`), reportId: sha(id), deviceName: 'PC-1', startedAt: start, endedAt: end, ...x,
+  });
+  assert.equal((await report('WRONG', '1')).code, 'invalid');
+  assert.equal((await api('reportEmergency', { orgId: o.orgCode, reportToken: sha(raw), reportId: sha('1') })).code, 'invalid'); // 配ったハッシュでは送れない
+  assert.equal((await report(raw, '1')).success, true);
+  assert.equal((await report(raw, '1')).success, true);
+  const logs = await rows();
+  assert.deepEqual(logs.map((l) => l.action), ['logout', 'login(emergency)']);
+  assert.equal(logs[1].userName, '緊急解除（PC-1）');
+  assert.equal(logs[1].timestamp, new Date(start).toISOString());
+  assert.equal((await api('getOrg', { token: t })).emergencyUsedAt, new Date(start).toISOString());
+
+  // 発行し直しても、前のコードで使った記録は受け取る。今のコードが使われた印にはしない
+  const again = (await issue()).emergencyCode.replaceAll('-', '');
+  assert.equal(await info(), sha(again));
+  assert.equal((await report(raw, '2', { startedAt: Date.now() + 9e6, endedAt: undefined })).success, true);
+  const last = (await rows())[0];
+  assert.equal(last.action, 'login(emergency)');
+  assert.ok(new Date(last.timestamp) <= new Date()); // 進んだ時計は直す
+  assert.equal((await api('getOrg', { token: t })).emergencyUsedAt, null);
+
+  assert.equal((await api('disableEmergencyCode', { token: st })).success, false);
+  assert.equal((await api('disableEmergencyCode', { token: t })).success, true);
+  assert.equal(await info(), null);
+  assert.equal((await api('deleteOrg', { orgId: o.orgCode, token: t, passwordHash: sha('em-pass'), confirmName: '緊急テスト' })).success, true);
+  assert.equal(sql(`select count(*) n from emergency_codes where org_id = '${o.orgId}'`)[0].n, 0);
+});

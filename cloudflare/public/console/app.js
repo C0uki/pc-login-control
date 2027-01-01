@@ -271,6 +271,7 @@ async function enterAdmin() {
     show('masterSettings', isMaster);
     setSelect('retention', org.logRetentionDays, '日');
     showRecoveryState(org.hasRecoveryCode);
+    showEmergencyState(org.hasEmergencyCode, org.emergencyUsedAt);
     setSelect('autoLock', org.autoLockMinutes, '分');
     inp('regCode').value = org.registrationCode;
     showRegState(org.registrationCode);
@@ -358,11 +359,11 @@ function approvalRow(req) {
 }
 // ---------- ログ ----------
 const LOG_LABELS = {
-    login: '利用開始', 'login(mobile)': '利用開始（スマホ承認）', logout: '利用終了',
+    login: '利用開始', 'login(mobile)': '利用開始（スマホ承認）', 'login(emergency)': '利用開始（緊急解除）', logout: '利用終了',
     web_login: '管理画面にログイン', user_add: 'ユーザーを登録', user_edit: 'ユーザーを編集', user_delete: 'ユーザーを削除',
     user_password_reset: 'パスワードを再設定', admin_grant: '管理者に指定', admin_revoke: '管理者から解除',
     self_register: 'フォームから登録', password_change: 'パスワードを変更', master_recover: '復旧コードで再設定',
-    recovery_issue: '復旧コードを発行', approve: '承認', deny: '拒否', form_open: '登録コードを設定', form_close: '登録フォームを停止',
+    recovery_issue: '復旧コードを発行', emergency_issue: '緊急解除コードを発行', emergency_off: '緊急解除コードを無効化', approve: '承認', deny: '拒否', form_open: '登録コードを設定', form_close: '登録フォームを停止',
     auto_lock: '自動ロックを変更', log_retention: 'ログの保存期間を変更', user_limit: '契約人数を変更',
     totp_on: '2段階認証を設定', totp_off: '2段階認証を解除', totp_reset: 'ほかの管理者の2段階認証を解除',
 };
@@ -666,6 +667,14 @@ function showRecoveryState(issued) {
     $('recoveryState').textContent = issued ? '発行済み' : '未発行';
     $('recoveryState').className = 'pill' + (issued ? ' ok' : '');
 }
+function showEmergencyState(issued, usedAt) {
+    $('emergencyState').textContent = issued ? '発行済み' : '未発行';
+    $('emergencyState').className = 'pill' + (issued ? ' ok' : '');
+    show('emergencyOff', issued);
+    show('emergencyAlert', Boolean(usedAt));
+    if (usedAt)
+        $('emergencyAlertText').textContent = '緊急解除コードが使われました（' + fmtTime(usedAt) + '）。もう一度使われないように、発行し直すことをおすすめします。';
+}
 function showTotpState(enabled) {
     $('totpState').textContent = enabled ? '設定済み' : '未設定';
     $('totpState').className = 'pill' + (enabled ? ' ok' : '');
@@ -800,6 +809,25 @@ async function init() {
         showRecoveryState(true);
         showRecoveryCode(r.recoveryCode || '');
     }, (m) => toast(m, 'error')));
+    onSubmit('emergencyForm', (b) => void busy(b, async () => {
+        const r = await api('issueEmergencyCode', masterProof('emergencyPw'));
+        inp('emergencyPw').value = '';
+        showEmergencyState(true, null);
+        $('emergencyCode').textContent = r.emergencyCode;
+        dialog('emergencyDialog').showModal();
+    }, (m) => toast(m, 'error')));
+    on('emergencyOff', 'click', () => {
+        if (!confirm('緊急解除コードを無効にしますか？ インターネットにつながらないPCは、つながるまで開けられなくなります。'))
+            return;
+        void busy('emergencyOff', async () => {
+            toast((await authed('disableEmergencyCode')).message + '。');
+            showEmergencyState(false, null);
+        }, (m) => toast(m, 'error'));
+    });
+    on('emergencyGo', 'click', () => { switchTab('settings'); $('emergencyForm').scrollIntoView(); });
+    on('copyEmergency', 'click', () => copyText($('emergencyCode').textContent || '', $('copyEmergency')));
+    on('emergencyOk', 'click', () => { dialog('emergencyDialog').close(); $('emergencyCode').textContent = ''; });
+    on('emergencyDialog', 'cancel', (e) => e.preventDefault());
     onSubmit('deleteOrgForm', deleteOrg);
     onSubmit('totpForm', submitTotp);
     onSubmit('totpSetup', (b) => void busy(b, async () => {

@@ -43,6 +43,7 @@ const ACTIONS: Record<string, (c: Ctx) => Promise<ApiResult>> = {
   getLogs, listUsers, register, updateUser, deleteUser,
   getOrg: getOrgSettings, setRegistrationCode, setAutoLock, setLogRetention, selfRegister,
   changePassword, issueRecoveryCode, resetMaster, deleteOrg, getAudit, listOrgs, setUserLimit,
+  issueEmergencyCode, disableEmergencyCode, reportEmergency,
   startTotp, enableTotp, disableTotp, resetUserTotp,
 };
 
@@ -175,10 +176,11 @@ async function createOrg(c: Ctx): Promise<ApiResult> {
   return ok('組織を作成しました', { orgId, orgCode: formatCode(code), orgName: name, recoveryCode: recovery.code });
 }
 
-/** 端末の初期設定・登録フォームで組織名を確認する（認証不要） */
+/** 端末の初期設定・登録フォームで組織名を確認する（認証不要）。
+ *  emergencyHash は 32^16 通りのコードの SHA-256 なので、公開しても元のコードは割り出せない */
 async function orgInfo(c: Ctx): Promise<ApiResult> {
   const org = await findOrg(c);
-  return ok('OK', { orgCode: formatCode(org.org_code), orgName: org.name });
+  return ok('OK', { orgCode: formatCode(org.org_code), orgName: org.name, emergencyHash: org.emergency_hash ?? null });
 }
 
 // ---------- 認証 ----------
@@ -630,6 +632,7 @@ async function getOrgSettings(c: Ctx): Promise<ApiResult> {
     orgCode: formatCode(org.org_code), orgName: org.name,
     registrationCode: org.registration_code ?? '', autoLockMinutes: org.auto_lock_minutes,
     logRetentionDays: org.log_retention_days, hasRecoveryCode: Boolean(org.recovery_hash),
+    hasEmergencyCode: Boolean(org.emergency_hash), emergencyUsedAt: org.emergency_used_at ?? null,
     isMaster, userId, userName, hasTotp: t?.enabled === 1, userLimit: org.user_limit,
   });
 }
@@ -670,7 +673,7 @@ async function setLogRetention(c: Ctx): Promise<ApiResult> {
 async function deleteOrg(c: Ctx): Promise<ApiResult> {
   const { org } = await confirmMaster(c);
   if (str(c.data.confirmName) !== org.name) throw new ApiError('組織名が一致しません');
-  const tables = ['totp', 'sessions', 'approval_requests', 'logs', 'audit_logs', 'users', 'organizations'];
+  const tables = ['emergency_codes', 'totp', 'sessions', 'approval_requests', 'logs', 'audit_logs', 'users', 'organizations'];
   await c.db.batch(tables.map((t) => c.db.prepare(`delete from ${t} where org_id = ?`).bind(org.org_id)));
   return ok('組織を削除しました');
 }
@@ -725,6 +728,70 @@ async function resetMaster(c: Ctx): Promise<ApiResult> {
   await removeTotp(c.db, org.org_id, 'MASTER');
   await audit(c.db, { org, userId: 'MASTER', userName: '管理者' }, 'master_recover');
   return ok('管理者パスワードを再設定しました', { recoveryCode: recovery.code });
+}
+
+// ---------- 緊急解除コード（PC がインターネットにつながらないとき） ----------
+
+/** 発行し直すと、前のコードは使えなくなる（PC には、次にサーバーへつながったときに伝わる） */
+async function issueEmergencyCode(c: Ctx): Promise<ApiResult> {
+  const auth = await confirmMaster(c);
+  const raw = randomCode(16);
+  await c.db.batch([
+    c.db.prepare('insert into emergency_codes (report_hash, org_id) values (?, ?)')
+      .bind(await sha256Hex(await sha256Hex(`report:${raw}`)), auth.org.org_id),
+    c.db.prepare('update organizations set emergency_hash = ?, emergency_used_at = null where org_id = ?')
+      .bind(await sha256Hex(raw), auth.org.org_id),
+  ]);
+  await audit(c.db, auth, 'emergency_issue');
+  return ok('緊急解除コードを発行しました', { emergencyCode: raw.match(/.{4}/g)!.join('-') });
+}
+
+async function disableEmergencyCode(c: Ctx): Promise<ApiResult> {
+  const auth = await requireMaster(c);
+  await run(c.db, 'update organizations set emergency_hash = null, emergency_used_at = null where org_id = ?', auth.org.org_id);
+  await audit(c.db, auth, 'emergency_off');
+  return ok('緊急解除コードを無効にしました');
+}
+
+/** PC がつながったあとに、緊急解除で使った記録を送る。同じ記録が2回届いても、1件だけ残す */
+async function reportEmergency(c: Ctx): Promise<ApiResult> {
+  const { db, data, ip } = c;
+  const org = await findOrg(c);
+  const limit: Limit = { key: `emergency:${org.org_id}:${ip}`, max: 200, windowSec: HOUR };
+  if (!(await hit(db, limit))) throw new ApiError(TOO_MANY);
+  const code = await first(
+    db, 'select 1 from emergency_codes where org_id = ? and report_hash = ?', org.org_id, await sha256Hex(str(data.reportToken)),
+  );
+  const id = str(data.reportId);
+  if (!code || !/^[0-9a-f]{64}$/.test(id)) throw new ApiError('記録が正しくありません', { code: 'invalid' });
+
+  // PC の時計が進んでいるときは、届いた時刻までにする
+  const time = (v: unknown, min: number) =>
+    Math.max(min, Math.min(typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : Date.now(), Date.now()));
+  const start = time(data.startedAt, 0);
+  const device = text(data.deviceName, '端末名', 64, false) || 'PC';
+  const name = `緊急解除（${device}）`;
+  if (!(await createSession(db, id, org.org_id, 'EMERGENCY', name, 'pc'))) return ok('記録済みです');
+  const insert = (action: string, at: number) =>
+    db.prepare('insert into logs (org_id, user_id, user_name, action, created_at) values (?, ?, ?, ?, ?)')
+      .bind(org.org_id, 'EMERGENCY', name, action, new Date(at).toISOString());
+  const rows = [insert('login(emergency)', start)];
+  if (data.endedAt) rows.push(insert('logout', time(data.endedAt, start)));
+  rows.push(
+    db.prepare('update sessions set ended_at = ? where token_hash = ?').bind(isoAfter(0), await sha256Hex(id)),
+    // 発行し直す前の使用は、今のコードが使われた印にしない
+    db.prepare(
+      `update organizations set emergency_used_at = ?1 where org_id = ?2 and emergency_hash is not null
+         and ?3 = (select report_hash from emergency_codes where org_id = ?2 order by created_at desc, rowid desc limit 1)`,
+    ).bind(new Date(start).toISOString(), org.org_id, await sha256Hex(str(data.reportToken))),
+  );
+  try {
+    await db.batch(rows);
+  } catch (e) {
+    await run(db, 'delete from sessions where token_hash = ?', await sha256Hex(id)); // 送り直せるようにする
+    throw e;
+  }
+  return ok('記録しました');
 }
 
 // ---------- 2段階認証（管理者） ----------
@@ -821,6 +888,7 @@ async function health({ db }: Ctx): Promise<ApiResult> {
   try {
     await first(db, 'select org_code from organizations limit 1');
     await first(db, 'select secret from totp limit 1');
+    await first(db, 'select report_hash from emergency_codes limit 1');
     tablesReady = true;
   } catch (e) {
     console.error('health:', e);

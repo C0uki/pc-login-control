@@ -83,6 +83,7 @@ jobs:
           - { name: server-2022, os: windows-2022, test: smoke.ps1 }
           - { name: windows-11, os: windows-11-arm, test: smoke.ps1 }
           - { name: installer, os: windows-latest, test: installer.ps1 }
+          - { name: emergency, os: windows-latest, test: emergency.ps1 }
           - { name: user, os: windows-latest, test: extra.ps1, only: user }
           - { name: ime, os: windows-latest, test: extra.ps1, only: ime }
           - { name: monitor, os: windows-latest, test: extra.ps1, only: monitor }

@@ -14,7 +14,7 @@ use eframe::egui;
 
 use crate::{
     api::{self, Approval, ApprovalStatus, Org, User},
-    platform,
+    emergency, platform,
 };
 
 const TICK: Duration = Duration::from_millis(250);
@@ -24,6 +24,8 @@ const APPROVAL_POLL: Duration = Duration::from_millis(2_500);
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const ONLINE_CHECK: Duration = Duration::from_secs(300);
 const OFFLINE_CHECK: Duration = Duration::from_secs(15);
+/// サーバーの設定がわからないため、緊急解除では標準の時間で自動ロックする
+const EMERGENCY_AUTO_LOCK: u64 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Busy {
@@ -43,6 +45,8 @@ pub struct State {
     pub busy: Option<Busy>,
     pub waiting: Option<Approval>,
     pub offline: bool,
+    /// このPCで緊急解除コードを使える
+    pub has_emergency: bool,
     /// 自動ロックまでの残り秒数（予告中だけ）
     pub warning: Option<u64>,
     /// 失敗のあと、次に試せる時刻
@@ -146,11 +150,32 @@ impl App {
         let app = self.clone();
         thread::spawn(move || {
             loop {
-                let locked = app.state().user.is_none();
-                let offline = locked && !api::online();
-                app.update(|s| s.offline = offline);
-                sleep(if offline { OFFLINE_CHECK } else { ONLINE_CHECK });
+                app.check_server();
+                let checked = Instant::now();
+                // 途中で切断に気づいたら、早めに確かめ直す
+                sleep(OFFLINE_CHECK);
+                while !app.state().offline && checked.elapsed() < ONLINE_CHECK {
+                    sleep(OFFLINE_CHECK);
+                }
             }
+        });
+    }
+
+    fn check_server(&self) {
+        let (org, locked) = {
+            let s = self.state();
+            (s.org.clone(), s.user.is_none())
+        };
+        let offline = locked && !api::online();
+        if let Some(org) = org.filter(|_| locked && !offline) {
+            if let Ok(hash) = api::emergency_hash(&org.code) {
+                emergency::remember(&org.code, hash);
+            }
+            emergency::send_uses();
+        }
+        self.update(|s| {
+            s.offline = offline;
+            s.has_emergency = s.org.as_ref().is_some_and(|o| emergency::available(&o.code));
         });
     }
 
@@ -205,6 +230,7 @@ impl App {
                 s.busy = None;
                 s.waiting = None;
                 if let Err(e) = result {
+                    s.offline |= e == api::NO_CONNECTION || e == api::TIMEOUT;
                     s.error = Some(e);
                     s.failures += 1;
                     s.retry_at = Some(Instant::now() + RETRY_WAIT);
@@ -223,6 +249,7 @@ impl App {
             save_org(&org).map_err(|e| format!("設定を保存できませんでした: {e}"))?;
             app.update(|s| s.org = Some(org));
             platform::lock();
+            app.check_server(); // 緊急解除コードを受け取る
             Ok(())
         });
     }
@@ -283,6 +310,26 @@ impl App {
         self.update(|s| s.canceled = true);
     }
 
+    /// つながらないときだけ使える。つながっていれば、いつものログインを使ってもらう
+    pub fn emergency(self: &Shared, code: String) {
+        let Some(org) = self.state().org.clone() else { return };
+        self.run(Busy::Password, move |app| {
+            if api::online() {
+                app.update(|s| s.offline = false);
+                return Err("インターネットにつながりました。いつもの方法でログインしてください。".into());
+            }
+            let id = emergency::unlock(&org.code, &code).ok_or("緊急解除コードが正しくありません。")?;
+            app.begin(User {
+                id: "EMERGENCY".into(),
+                name: "緊急解除".into(),
+                token: id,
+                auto_lock_minutes: EMERGENCY_AUTO_LOCK,
+                emergency: true,
+            });
+            Ok(())
+        });
+    }
+
     fn begin(&self, user: User) {
         self.update(|s| {
             s.user = Some(user);
@@ -298,6 +345,11 @@ impl App {
     pub fn end(self: &Shared, notice: String) {
         let Some(user) = self.take_user(notice) else { return };
         platform::lock();
+        if user.emergency {
+            emergency::end(&user.token);
+            self.update(|s| s.offline = true); // 早めに確かめ直して、記録を送る
+            return;
+        }
         thread::spawn(move || {
             for wait in [0, 5, 30, 120] {
                 sleep(Duration::from_secs(wait));
@@ -311,7 +363,11 @@ impl App {
     /// 終了の直前に、利用中なら利用終了を記録する
     pub fn end_before_exit(&self) {
         if let Some(user) = self.take_user(String::new()) {
-            let _ = api::logout(&user.token);
+            if user.emergency {
+                emergency::end(&user.token);
+            } else {
+                let _ = api::logout(&user.token);
+            }
         }
     }
 
@@ -336,7 +392,7 @@ mod tests {
     use super::*;
 
     fn in_session(minutes: u64) -> Shared {
-        let user = User { id: "u".into(), name: "u".into(), token: "t".into(), auto_lock_minutes: minutes };
+        let user = User { id: "u".into(), name: "u".into(), token: "t".into(), auto_lock_minutes: minutes, emergency: false };
         let state = State { user: Some(user), ..State::default() };
         Arc::new(App { state: Mutex::new(state), ctx: OnceLock::new() })
     }

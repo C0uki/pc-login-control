@@ -24,6 +24,8 @@ pub struct User {
     pub token: String,
     /// 0 = 自動ロックしない
     pub auto_lock_minutes: u64,
+    /// 緊急解除で使っている。token は記録の番号
+    pub emergency: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +49,8 @@ pub enum ApprovalStatus {
 struct Reply {
     success: bool,
     message: String,
+    code: String,
+    emergency_hash: Option<String>,
     token: Option<String>,
     user_id: Option<String>,
     user_name: Option<String>,
@@ -82,17 +86,23 @@ fn api_url() -> String {
     API_URL.to_owned()
 }
 
+pub const TIMEOUT: &str = "タイムアウトしました。ネットワークを確認してください。";
+pub const NO_CONNECTION: &str = "サーバーに接続できません。インターネット接続を確認してください。";
+
 fn post(body: Value) -> Result<Reply> {
-    let text = AGENT
+    parse(&send(body)?)
+}
+
+fn send(body: Value) -> Result<String> {
+    AGENT
         .post(api_url())
         .content_type("application/json")
         .send(body.to_string())
         .and_then(|mut res| res.body_mut().read_to_string())
         .map_err(|e| match e {
-            ureq::Error::Timeout(_) => "タイムアウトしました。ネットワークを確認してください。",
-            _ => "サーバーに接続できません。インターネット接続を確認してください。",
-        })?;
-    parse(&text)
+            ureq::Error::Timeout(_) => TIMEOUT.to_owned(),
+            _ => NO_CONNECTION.to_owned(),
+        })
 }
 
 fn parse(text: &str) -> Result<Reply> {
@@ -110,17 +120,48 @@ fn user_from(r: Reply) -> Result<User> {
         id,
         token: r.token.ok_or(BROKEN)?,
         auto_lock_minutes: r.auto_lock_minutes,
+        emergency: false,
     })
 }
 
 /// 平文パスワード → SHA-256（小文字の16進数）
 fn hash_password(password: &str) -> String {
-    Sha256::digest(password).iter().map(|b| format!("{b:02x}")).collect()
+    sha256_hex(password)
+}
+
+pub fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn org_info(code: &str) -> Result<Org> {
     let r = post(json!({ "action": "orgInfo", "orgId": code }))?;
     Ok(Org { code: r.org_code.ok_or(BROKEN)?, name: r.org_name.unwrap_or_default() })
+}
+
+/// 緊急解除コードの SHA-256。None = 発行されていない
+pub fn emergency_hash(org: &str) -> Result<Option<String>> {
+    Ok(post(json!({ "action": "orgInfo", "orgId": org }))?.emergency_hash)
+}
+
+/// 緊急解除で使った記録。サーバーにつながるまで、ファイルに残しておく
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EmergencyUse {
+    pub id: String,
+    pub org: String,
+    pub token: String,
+    /// UNIX 時間（ミリ秒）
+    pub started_at: u64,
+    pub ended_at: Option<u64>,
+}
+
+/// 記録を送る。true = もう送らなくてよい（受け付けられたか、何度送っても受け付けられない）
+pub fn report_emergency(r: &EmergencyUse, device: &str) -> bool {
+    let sent = send(json!({
+        "action": "reportEmergency", "orgId": r.org, "reportToken": r.token, "reportId": r.id,
+        "deviceName": device, "startedAt": r.started_at, "endedAt": r.ended_at,
+    }));
+    let reply = sent.ok().and_then(|text| serde_json::from_str::<Reply>(&text).ok());
+    reply.is_some_and(|r| r.success || r.code == "invalid")
 }
 
 fn login_as(client: &str, org: &str, user_id: &str, password: &str) -> Result<User> {
@@ -202,7 +243,7 @@ mod tests {
     #[test]
     fn login_reply() {
         let r = parse(r#"{"success":true,"message":"","token":"t","userId":"u1","userName":"","autoLockMinutes":15}"#).unwrap();
-        let user = User { id: "u1".into(), name: "u1".into(), token: "t".into(), auto_lock_minutes: 15 };
+        let user = User { id: "u1".into(), name: "u1".into(), token: "t".into(), auto_lock_minutes: 15, emergency: false };
         assert_eq!(user_from(r).unwrap(), user);
     }
 
