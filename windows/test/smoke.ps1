@@ -67,11 +67,18 @@ try {
   Send-Text 'taro{TAB}'; Send-Text 'taro-pass{ENTER}'
   Wait-For 'もう一度ログインできる' 15 { -not (Test-Visible) }
   Start-Sleep 1
+  [W]::Press([byte[]](0x5B)); Start-Sleep 2; Shot 'start-menu'
+  Wait-For 'スタートメニューを開いたままでも、自動でロックする' 150 { Test-Policy }
+  Start-Sleep 2; Shot 'locked-over-start'
+  Assert (Test-Covers) 'スタートメニューが閉じて、ロック画面が前に出る'
+  Send-Text 'taro{TAB}'; Send-Text 'taro-pass{ENTER}'
+  Wait-For 'そのあともログインできる' 15 { -not (Test-Visible) }
+  Start-Sleep 1
   [W]::Press([byte[]](0x11, 0x12, 0x10, 0x51))
   Wait-For 'テスト版は Ctrl+Alt+Shift+Q で終了できる' 15 { -not (Get-Process ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue) }
   Assert (-not (Test-Policy)) '終了後は、タスクマネージャーを使える'
   $actions = node $seed logs $org.token
-  Assert ($actions -eq 'login,logout,login,logout') "終了したときも、利用終了が残る（$actions）"
+  Assert ($actions -eq 'login,logout,login,logout,login,logout') "終了したときも、利用終了が残る（$actions）"
 } finally {
   Get-Content (Join-Path $data 'error.log') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "error.log: $_" }
   Get-Process ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue | Stop-Process -Force

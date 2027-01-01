@@ -22,6 +22,7 @@ public static class W {
   public static uint VisiblePid() {
     uint p; GetWindowThreadProcessId(WindowFromPoint(new Point { X = GetSystemMetrics(0) / 2, Y = GetSystemMetrics(1) / 2 }), out p); return p;
   }
+  public static uint PidAt(int x, int y) { uint p; GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out p); return p; }
   public static void Press(params byte[] keys) {
     foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
     System.Threading.Thread.Sleep(80);
@@ -56,6 +57,8 @@ function Wait-For([string]$what, [int]$seconds, [scriptblock]$test) {
   }
   Assert $false $what
 }
+# 人が打つくらいの速さで入力する（英小文字だけ）
+function Send-Slowly([string]$text) { foreach ($c in $text.ToUpper().ToCharArray()) { [W]::Press([byte[]]([int]$c)); Start-Sleep -Milliseconds 150 } }
 $seed = Join-Path $PSScriptRoot 'seed.mjs'
 $name = [IO.Path]::GetFileName($Exe)
 function Get-Screen { Get-CimInstance Win32_Process -Filter "Name='$name'" | Where-Object CommandLine -like '*--screen*' | Select-Object -First 1 }

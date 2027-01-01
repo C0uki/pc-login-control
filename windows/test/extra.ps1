@@ -20,7 +20,7 @@ function Test-User {
   Copy-Item $Exe C:\pclc
   [Environment]::SetEnvironmentVariable('PCLC_API_URL', $env:PCLC_API_URL, 'Machine')
   $org = node $seed create | ConvertFrom-Json
-  Start-Process "C:\pclc\$name" -WorkingDirectory C:\pclc -LoadUserProfile -Credential ([pscredential]::new('staff', $secure))
+  Start-Process "C:\pclc\$name" -WorkingDirectory C:\pclc -LoadUserProfile -UseNewEnvironment -Credential ([pscredential]::new('staff', $secure))
   Wait-For '一般ユーザーでも、初期設定の画面が全体に出る' 60 { Test-Covers }
   $owner = (Invoke-CimMethod -InputObject (Get-Screen) -MethodName GetOwner).User
   Assert ($owner -eq 'staff') "一般ユーザーとして動いている（$owner）"
@@ -54,7 +54,7 @@ function Test-Ime {
   Wait-For '日本語入力がオンでも、組織コードを入力できる' 15 { Test-Policy }
   Start-Sleep 2
   [W]::Press([byte[]](0x16)); Start-Sleep 1
-  Send-Text 'taro'; Start-Sleep 1; Shot 'ime-typing'
+  Send-Slowly 'taro'; Start-Sleep 1; Shot 'ime-typing'
   Send-Text '{ENTER}'; Start-Sleep 1; Shot 'ime-committed'
   Send-Text '{TAB}'; Send-Text 'taro-pass'; Shot 'ime-password'
   Send-Text '{ENTER}'
@@ -65,12 +65,50 @@ function Test-Ime {
 }
 function Test-Monitor {
   winget install --id VirtualDrivers.Virtual-Display-Driver --exact --silent --accept-source-agreements --accept-package-agreements 2>&1 | ForEach-Object { Write-Host "winget: $_" }
-  Get-ChildItem -Recurse "$env:LOCALAPPDATA\Microsoft\WinGet\Packages", "$env:ProgramFiles\WinGet\Packages" -Include *.inf, *.exe, *.xml, *.cat, *.dll -ErrorAction SilentlyContinue | Where-Object FullName -like '*Virtual*' | Select-Object -First 60 | ForEach-Object { Write-Host "vdd $($_.FullName)" }
-  bcdedit | Select-String testsigning | ForEach-Object { Write-Host "vdd $_" }
-  Get-Command devcon*, nefcon* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "vdd $($_.Source)" }
-  Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Tools" -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "vdd $($_.FullName)" }
+  $vdd = (Get-Item "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\VirtualDrivers.Virtual-Display-Driver*").FullName
+  $driver = "$vdd\SignedDrivers\x86\VDD"
+  New-Item -ItemType Directory -Force C:\VirtualDisplayDriver | Out-Null
+  Copy-Item "$driver\vdd_settings.xml" C:\VirtualDisplayDriver
+  $cert = (Get-AuthenticodeSignature "$driver\mttvdd.cat").SignerCertificate
+  Write-Host "vdd signer: $($cert.Subject)"
+  Export-Certificate -Cert $cert -FilePath C:\VirtualDisplayDriver\signer.cer | Out-Null
+  Import-Certificate C:\VirtualDisplayDriver\signer.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+  $devcon = "$vdd\Dependencies\devcon.exe"
+  & $devcon install "$driver\MttVDD.inf" 'Root\MttVDD' 2>&1 | ForEach-Object { Write-Host "vdd $_" }
+  Start-Sleep 5; DisplaySwitch.exe /extend; Start-Sleep 5
   Get-PnpDevice -Class Display, Monitor -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "display: $($_.Status) $($_.FriendlyName)" }
   Wait-For '2台目の画面がつながる' 30 { [W]::GetSystemMetrics(80) -ge 2 }
+  $second = ([System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary } | Select-Object -First 1).Bounds
+  Write-Host "info 2台目: $second"
+  $x = $second.X + [int]($second.Width / 2); $y = $second.Y + [int]($second.Height / 2)
+  function Test-Covered { $p = Get-Screen; $p -and [W]::PidAt($x, $y) -eq $p.ProcessId }
+  function Test-Black {
+    $bmp = [System.Drawing.Bitmap]::new($second.Width, $second.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($second.Location, [System.Drawing.Point]::Empty, $second.Size); $g.Dispose()
+    $script:step++; $bmp.Save((Join-Path $out ('{0:d2}-second.png' -f $script:step)))
+    $found = foreach ($p in @(0, 0), @(($second.Width - 1), 0), @(0, ($second.Height - 1)), @(($second.Width - 1), ($second.Height - 1)), @([int]($second.Width / 2), [int]($second.Height / 2))) { $bmp.GetPixel($p[0], $p[1]).Name }
+    $bmp.Dispose()
+    @($found | Where-Object { $_ -ne 'ff000000' }).Count -eq 0
+  }
+  $org = node $seed create | ConvertFrom-Json
+  Start-Process $Exe
+  Wait-For '画面が2台でも、初期設定の画面が主画面全体に出る' 60 { Test-Covers }
+  Start-Sleep 2; Assert (-not (Test-Covered)) '設定前は、2台目の画面を隠さない'
+  Send-Text $org.orgCode; Send-Text '{ENTER}'
+  Wait-For 'ロックすると、2台目の画面も隠れる' 15 { Test-Covered }
+  Start-Sleep 1; Shot 'two-locked'
+  Assert (Test-Black) '2台目の画面が、端まで黒い'
+  Send-Text 'taro{TAB}'; Send-Text 'taro-pass{ENTER}'
+  Wait-For 'ログインすると、2台目の画面も使える' 15 { -not (Test-Visible) -and -not (Test-Covered) }
+  Wait-For '自動ロックでも、2台目の画面が隠れる' 200 { Test-Covered }
+  & $devcon disable 'Root\MttVDD' | Out-Null; Start-Sleep 5
+  Assert ([W]::GetSystemMetrics(80) -eq 1) '2台目の画面を外した'
+  Assert (Test-Covers) '2台目の画面を外しても、ロック画面のまま'
+  & $devcon enable 'Root\MttVDD' | Out-Null
+  Wait-For '2台目の画面をつなぎ直した' 30 { [W]::GetSystemMetrics(80) -ge 2 }
+  Wait-For 'ロック中につないだ画面も隠れる' 10 { Test-Covered }
+  Assert (Test-Covers) 'つなぎ直しても、ロック画面のまま'
+  Stop-App
 }
 try {
   if ($Only -contains 'user') { Test-User }
