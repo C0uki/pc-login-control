@@ -249,7 +249,9 @@ impl App {
             save_org(&org).map_err(|e| format!("設定を保存できませんでした: {e}"))?;
             app.update(|s| s.org = Some(org));
             platform::lock();
-            app.check_server(); // 緊急解除コードを受け取る
+            // 緊急解除コードを受け取る。入力を待たせないように、裏で行う
+            let app = app.clone();
+            thread::spawn(move || app.check_server());
             Ok(())
         });
     }
