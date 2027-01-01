@@ -6,7 +6,7 @@ if (Test-Path $data) { throw "既に設定があります: $data" }
 $org = node $seed create | ConvertFrom-Json
 function Open-Emergency {
   # パスワード欄から、ログイン → スマホ承認 → 緊急解除 の順に進む
-  Send-Text '{TAB}{TAB}{TAB}'; Send-Text ' '; Start-Sleep 1
+  foreach ($i in 1..3) { Send-Text '{TAB}' }; Send-Text ' '; Start-Sleep 1
 }
 try {
   Start-Process $Exe

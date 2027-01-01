@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use crate::{
+    api,
     app::{Busy, Shared, State},
     platform,
 };
@@ -337,9 +338,11 @@ fn note(ui: &mut Ui, text: &str) {
 
 fn messages(ui: &mut Ui, s: &State) {
     if s.offline {
-        message(ui, "サーバーに接続できません。インターネット接続を確認してください。", ERROR, ERROR_BG);
+        message(ui, api::NO_CONNECTION, ERROR, ERROR_BG);
     }
-    if let Some(e) = &s.error {
+    // 接続のエラーは上に出しているので、重ねて出さない
+    let error = s.error.as_deref().filter(|e| !(s.offline && [api::NO_CONNECTION, api::TIMEOUT].contains(e)));
+    if let Some(e) = error {
         message(ui, e, ERROR, ERROR_BG);
     } else if let Some(n) = &s.notice {
         message(ui, n, TEXT, TINT);
