@@ -378,6 +378,8 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, kind: Kind, e
     let name = ui.label(RichText::new(label).size(14.0));
     ui.add_space(6.0);
     let edit = egui::TextEdit::singleline(value)
+        // 番号を任せると、上にお知らせが出たときにずれて、カーソルが外れる
+        .id(egui::Id::unique(("field", label)))
         .hint_text(RichText::new(hint).size(17.0))
         .password(kind == Kind::Password)
         .font(egui::FontId::proportional(17.0))
@@ -449,5 +451,27 @@ mod tests {
         assert!(!frame(Some(Busy::Password)));
         frame(None);
         assert!(frame(None));
+    }
+
+    /// 接続のお知らせが出たり消えたりしても、入力中の欄からカーソルが外れない
+    #[test]
+    fn focus_stays_when_a_message_appears_or_disappears() {
+        let mut view = View { app: App::for_test(State::default()), input: Input { focus: true, ..Input::default() } };
+        let ctx = egui::Context::default();
+        let mut frame = |offline, typed: &str| {
+            let mut s = State::default();
+            s.offline = offline;
+            let events = if typed.is_empty() { vec![] } else { vec![egui::Event::Text(typed.into())] };
+            let input = egui::RawInput { events, ..Default::default() };
+            ctx.run_ui(input, |ui| view.login(ui, &s)).textures_delta.clear();
+            view.input.id.clone()
+        };
+        for offline in [false, false, true, true, false, false] {
+            frame(offline, "");
+        }
+        assert_eq!(frame(false, "taro"), "taro");
+        frame(true, "");
+        frame(true, "");
+        assert_eq!(frame(true, "2"), "taro2");
     }
 }
