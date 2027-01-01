@@ -45,6 +45,13 @@ function Test-Ime {
   Set-WinDefaultInputMethodOverride -InputTip '0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}'
   Write-Host "info $(Get-Date -f T) 日本語に切り替えた"
   Start-Process ctfmon; Start-Sleep 5
+  # 比べるために、メモ帳でも同じように入力する
+  $notepad = Start-Process notepad -PassThru; Start-Sleep 5
+  [W]::Press([byte[]](0x16)); Start-Sleep 1
+  Send-Slowly 'taro'; Start-Sleep 1; Shot 'ime-notepad-1'; [W]::Press([byte[]](0x0D)); Start-Sleep 1
+  Send-Slowly 'taro'; Start-Sleep 1; Shot 'ime-notepad-2'
+  Stop-Process $notepad -Force
+
   $org = node $seed create | ConvertFrom-Json
   Start-Process $Exe
   Wait-For '初期設定の画面が出る' 60 { Test-Covers }
@@ -54,7 +61,10 @@ function Test-Ime {
   Wait-For '日本語入力がオンでも、組織コードを入力できる' 15 { Test-Policy }
   Start-Sleep 2
   [W]::Press([byte[]](0x16)); Start-Sleep 1
-  Send-Slowly 'taro'; Start-Sleep 1; Shot 'ime-typing'
+  Send-Slowly 'taro'; Start-Sleep 1; Shot 'ime-typing-1'
+  [W]::Press([byte[]](0x0D)); Start-Sleep 1
+  [W]::Press([byte[]](0x11, 0x41)); Start-Sleep 1; [W]::Press([byte[]](0x08)); Start-Sleep 1
+  Send-Slowly 'taro'; Start-Sleep 1; Shot 'ime-typing-2'
   Send-Text '{ENTER}'; Start-Sleep 1; Shot 'ime-committed'
   Send-Text '{TAB}'; Send-Text 'taro-pass'; Shot 'ime-password'
   Send-Text '{ENTER}'
