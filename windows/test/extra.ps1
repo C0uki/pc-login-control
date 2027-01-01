@@ -22,7 +22,7 @@ function Test-User {
   $org = node $seed create | ConvertFrom-Json
   Start-Process "C:\pclc\$name" -WorkingDirectory C:\pclc -LoadUserProfile -Credential ([pscredential]::new('staff', $secure))
   Wait-For '一般ユーザーでも、初期設定の画面が全体に出る' 60 { Test-Covers }
-  $owner = (Invoke-CimMethod (Get-Screen) GetOwner).User
+  $owner = (Invoke-CimMethod -InputObject (Get-Screen) -MethodName GetOwner).User
   Assert ($owner -eq 'staff') "一般ユーザーとして動いている（$owner）"
   Start-Sleep 2; Send-Text $org.orgCode; Send-Text '{ENTER}'; Start-Sleep 4
   Shot 'user-locked'
@@ -38,9 +38,12 @@ function Test-User {
   Stop-App
 }
 function Test-Ime {
-  Install-Language ja-JP | Out-Null
+  Write-Host "info $(Get-Date -f T) 日本語の追加を始める"
+  Add-WindowsCapability -Online -Name 'Language.Basic~~~ja-JP~0.0.1.0' | Out-String | ForEach-Object { Write-Host "info $_" }
+  Write-Host "info $(Get-Date -f T) 追加が終わった"
   Set-WinUserLanguageList ja-JP -Force
   Set-WinDefaultInputMethodOverride -InputTip '0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}'
+  Write-Host "info $(Get-Date -f T) 日本語に切り替えた"
   Start-Process ctfmon; Start-Sleep 5
   $org = node $seed create | ConvertFrom-Json
   Start-Process $Exe
@@ -62,7 +65,10 @@ function Test-Ime {
 }
 function Test-Monitor {
   winget install --id VirtualDrivers.Virtual-Display-Driver --exact --silent --accept-source-agreements --accept-package-agreements 2>&1 | ForEach-Object { Write-Host "winget: $_" }
-  winget search virtual-display 2>&1 | ForEach-Object { Write-Host "winget: $_" }
+  Get-ChildItem -Recurse "$env:LOCALAPPDATA\Microsoft\WinGet\Packages", "$env:ProgramFiles\WinGet\Packages" -Include *.inf, *.exe, *.xml, *.cat, *.dll -ErrorAction SilentlyContinue | Where-Object FullName -like '*Virtual*' | Select-Object -First 60 | ForEach-Object { Write-Host "vdd $($_.FullName)" }
+  bcdedit | Select-String testsigning | ForEach-Object { Write-Host "vdd $_" }
+  Get-Command devcon*, nefcon* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "vdd $($_.Source)" }
+  Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Tools" -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "vdd $($_.FullName)" }
   Get-PnpDevice -Class Display, Monitor -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "display: $($_.Status) $($_.FriendlyName)" }
   Wait-For '2台目の画面がつながる' 30 { [W]::GetSystemMetrics(80) -ge 2 }
 }
